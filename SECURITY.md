@@ -1,15 +1,15 @@
 # Security status / Situação de segurança
 
-**Release status: source review only. Windows executable distribution is suspended.**
+**Release status: 1.0.0 candidate independently rebuilt, scanned and tested by the maintainer. The earlier beta remains withdrawn.**
 
 ## Incident: v1.0.0-beta.1 (29 December 2026)
 
 - Artifact: `SonicRushEncore.exe` (Windows ROM import / launcher).
 - Microsoft Defender Antivirus detection: `Trojan:Win32/Wacatac.B!ml`.
 - SHA-256 of the withdrawn artifact: `3280a929950b59159d9697c339ef27f553e332f3af6fa839a3b86b13ceecc755`.
-- Status: suspected false positive; investigation ongoing. No vendor determination has been received. Functional tests and package content checks do not certify malware safety.
+- Status: suspected false positive; earlier artifact withdrawn. No vendor determination has been received. Functional tests and package content checks do not certify malware safety.
 
-Do not run the withdrawn executable, restore quarantined copies, disable antivirus, create exclusions, or build and run this version while the review is pending. Source availability is intended for inspection, not a replacement download or an assurance of safety. There are no ROMs, commercial music, private saves or release executables in this repository.
+Do not run the withdrawn executable, restore quarantined copies, disable antivirus, or create exclusions. Source availability is not an assurance of safety. There are no ROMs, commercial music, private saves or release executables in this repository.
 
 ## Source review findings (29 December 2026)
 
@@ -18,7 +18,12 @@ Do not run the withdrawn executable, restore quarantined copies, disable antivir
 - The ROM importer now checks its embedded runtime fingerprint, verifies the cache against the embedded archive before starting child processes, and rejects missing, altered, substituted, unexpected, or redirected files. Text-fixture tests passed eight checks including malformed paths and modified files.
 - The SDK cache now compares extracted files with the verified archives before compiler tools are used. Two text-fixture regression tests passed. Python source syntax checked.
 - A targeted Defender scan of the Encore folder completed at 16:59 with no new Wacatac detection; the withdrawn installer was no longer present. The user reported other antivirus scans also found no threats. The earlier whole-device scan was interrupted; these results do not validate the withdrawn artifact.
-- No new installer has been built or run as part of this source review. The security status remains pending a verified candidate. Publisher metadata is not a digital signature.
+## Version 1.0.0 (29 December 2026)
+
+- A new candidate was rebuilt using the verified dependencies and the hardened ROM importer. The maintainer reported successful testing on another PC with no antivirus alert.
+- The conventional branded Windows installation wizard was built from the matching launcher and scanned locally without a new Defender detection. The maintainer confirmed the new setup worked successfully.
+- Setup SHA-256: `ceb81bbd72c9655a556e506a2f19b703fe674365d4ccc1a38aa6adcfd847de2c`.
+- Publisher metadata is not a digital signature. These checks are not a guarantee of malware safety or a vendor determination about the withdrawn beta. If any protection flags the current artifact, stop and report the exact hash and detection.
 
 ## Before executable distribution resumes
 
@@ -31,4 +36,4 @@ Please report security concerns through GitHub's private vulnerability reporting
 
 ## Português (Brasil)
 
-A distribuição do executável Windows permanece suspensa. Há suspeita de falso positivo, mas ainda não existe confirmação oficial. O código-fonte é apresentado para revisão técnica. Não execute o instalador anterior, não recupere arquivos em quarentena, não desative o antivírus e não compile e execute esta versão até concluir a investigação. A nova distribuição depende de auditoria de procedência, avaliação da detecção e validação em ambiente isolado, com a proteção normal habilitada.
+A versão 1.0.0 foi recompilada, escaneada e testada pelo responsável pelo projeto. O instalador beta anterior permanece retirado. A suspeita de falso positivo do beta não foi confirmada oficialmente. Não execute a versão antiga, não recupere arquivos em quarentena e não desative a proteção. Se houver novo alerta, interrompa a instalação e informe a versão, a detecção e o hash do arquivo.

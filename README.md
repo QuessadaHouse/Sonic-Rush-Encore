@@ -4,9 +4,9 @@
 
 **An independent fan-made enhancement fork of Sonic Rush Rescreened.** Built by Quessada House, based on [Sonic Rush Rescreened v0.9.2 beta](https://github.com/lachateauquay/Sonic-Rush-Rescreened) by laChateauQuay. Encore has its own direction and is not a replacement for Rescreened.
 
-> **Security notice — source review only.** The Windows installer for `v1.0.0-beta.1` was flagged by Microsoft Defender as `Trojan:Win32/Wacatac.B!ml`. We suspect a false positive, but no independent verdict has confirmed it. The installer has been withdrawn; do not execute previously downloaded copies, bypass security controls, or build and run this version while the investigation is pending. The source is retained for transparent review. See [SECURITY.md](SECURITY.md) and the [release notice](https://github.com/QuessadaHouse/Sonic-Rush-Encore/releases/tag/v1.0.0-beta.1).
->
-> **Aviso de segurança — apenas código-fonte para revisão.** O instalador da versão `v1.0.0-beta.1` foi detectado pelo Microsoft Defender como `Trojan:Win32/Wacatac.B!ml`. Suspeitamos de um falso positivo, mas isso ainda não foi confirmado. O download foi suspenso. Não execute cópias anteriores, desative proteções ou compile e execute esta versão enquanto a investigação está pendente. Consulte [SECURITY.md](SECURITY.md).
+> **Security notice:** The withdrawn beta installer was flagged by Microsoft Defender. The new 1.0 Windows installer was built separately, tested by the maintainer and scanned without a new detection. No antivirus vendor has confirmed the earlier alert was a false positive. Do not run the withdrawn beta or disable security protections. See [SECURITY.md](SECURITY.md).
+
+**Community / Comunidade:** [Join Quessada House on Discord](https://discord.gg/WtcTfzYFkU) for downloads, installation help and feedback.
 
 ## What's new
 
@@ -17,12 +17,12 @@
 - Optional locally imported CD-quality soundtrack for verified cues; original Nintendo DS soundtrack remains available and is the default.
 - Frame-pacing, cutscene audio and visual fixes.
 
-## How to play (Windows — download suspended)
+## How to play (Windows)
 
-1. Wait until the security investigation is complete and a verified installer is made available on the [official Releases page](https://github.com/QuessadaHouse/Sonic-Rush-Encore/releases).
-2. Put it in a new writable folder separate from your Rescreened installation.
-3. Open it and select **your own unmodified Sonic Rush (USA) revision 0 Nintendo DS cartridge dump**. The verified ROM contains all six original languages. Encore prepares the artwork and applies localization patches locally, without modifying your original ROM file.
-4. Later launches use the locally imported cartridge. Adjust language, camera and soundtrack in the game's options. Back up `rush.sav` before changing builds.
+1. Download the current Windows setup from the [Releases page](https://github.com/QuessadaHouse/Sonic-Rush-Encore/releases).
+2. Open the setup wizard, choose your installation directory and optionally select your cartridge dump.
+3. Supply **your own unmodified Sonic Rush (USA) revision 0 Nintendo DS cartridge dump** during setup or on first launch. This verified ROM contains all six original languages. Encore prepares the artwork and applies localization patches locally, without modifying your original ROM file.
+4. Adjust language, camera and soundtrack in the game's options. Back up your save before changing builds.
 
 Supported cartridge: 64 MiB (67,108,864 bytes), CRC32 `3D630830`, SHA-256 `9fb3c797f08fd69d7f52f1266d2f0ab6c37727a3b4e808910d5d5a9599b26986`.
 

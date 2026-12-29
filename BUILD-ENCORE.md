@@ -1,6 +1,6 @@
 # Build and verify Encore on Windows
 
-> **Security hold:** this document records the existing build workflow for source review only. Do not compile and run the suspended version or redistribute the withdrawn installer before the [security investigation](SECURITY.md) is resolved.
+> The withdrawn beta must not be redistributed. See the current [security status](SECURITY.md).
 
 ## Prerequisites
 
@@ -27,3 +27,7 @@ python tools/test_installer.py "C:\path\to\your-copy.nds" build/recomp/rom-picke
 The optional `--approved` parameter is for maintainer regression comparisons with the prior local installation only. Never publish the QA folder or local cartridge. The installer requires the ROM first; after that, the optional `--import-cd` mode imports only validated tracks from your own album using a local FFmpeg executable.
 
 Windows is the initial release target. The inherited Android build code is not certified for Encore and must not be distributed as an Encore Android release without separate work. The historical [TESTING.md](TESTING.md) describes the Rescreened upstream workflow; this document describes Encore's Windows workflow.
+
+## Standard Windows Setup
+
+Use the Inno Setup 6 compiler and the audited launcher from the Windows build. See `tools/build_setup.py --help` for the exact packaging arguments, including the launcher SHA-256. The setup wizard includes the installation directory, cartridge selection, shortcuts and uninstaller. Keep all generated installers out of Git.
