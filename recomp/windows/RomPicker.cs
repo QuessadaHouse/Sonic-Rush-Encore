@@ -6,6 +6,17 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Windows.Forms;
 
+// Publisher/product identity for the Windows Properties dialog, not a digital signature.
+// Encore is an independent fan fork; retain the original upstream notices.
+[assembly: AssemblyTitle("Sonic Rush Encore")]
+[assembly: AssemblyDescription("Unofficial fan-made ROM import launcher; Encore by Wesley Quessada, based on Sonic Rush Rescreened by laChateauQuay.")]
+[assembly: AssemblyCompany("Quessada House")]
+[assembly: AssemblyProduct("Sonic Rush Encore")]
+[assembly: AssemblyCopyright("Encore contributions by Wesley Quessada / Quessada House (2026); upstream and original game rights retained by their respective owners. See NOTICE.md.")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion("1.0.0-dev")]
+
 static class RomPicker {
     static readonly string Home = AppDomain.CurrentDomain.BaseDirectory;
     const string Title = "Sonic Rush Encore";
