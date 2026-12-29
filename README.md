@@ -4,7 +4,9 @@
 
 **An independent fan-made enhancement fork of Sonic Rush Rescreened.** Built by Quessada House, based on [Sonic Rush Rescreened v0.9.2 beta](https://github.com/lachateauquay/Sonic-Rush-Rescreened) by laChateauQuay. Encore has its own direction and is not a replacement for Rescreened.
 
-> **Public beta v1.0.0-beta.1 (Windows x64):** [Download Sonic Rush Encore](https://github.com/QuessadaHouse/Sonic-Rush-Encore/releases/tag/v1.0.0-beta.1). A visual stretch can still occur during the glider landing transition in Altitude Limit. Compatibility outside the tested Windows system is not yet certified.
+> **Installer temporarily withdrawn (v1.0.0-beta.1).** Microsoft Defender flagged the installer as `Trojan:Win32/Wacatac.B!ml`. We are investigating and have not confirmed a false positive. Do not execute previous downloads or disable security protections. See the [release notice](https://github.com/QuessadaHouse/Sonic-Rush-Encore/releases/tag/v1.0.0-beta.1). Source and tag remain available for transparency.
+>
+> **Instalador temporariamente suspenso:** a detecção do Defender está em investigação. Não execute cópias baixadas nem desative as proteções. Consulte o aviso da release.
 
 ## What's new
 
@@ -15,9 +17,9 @@
 - Optional locally imported CD-quality soundtrack for verified cues; original Nintendo DS soundtrack remains available and is the default.
 - Frame-pacing, cutscene audio and visual fixes.
 
-## How to play (Windows)
+## How to play (Windows — download suspended)
 
-1. Download `SonicRushEncore.exe` from the [official Releases page](https://github.com/QuessadaHouse/Sonic-Rush-Encore/releases).
+1. Wait until the security investigation is complete and a verified installer is made available on the [official Releases page](https://github.com/QuessadaHouse/Sonic-Rush-Encore/releases).
 2. Put it in a new writable folder separate from your Rescreened installation.
 3. Open it and select **your own unmodified Sonic Rush (USA) revision 0 Nintendo DS cartridge dump**. The verified ROM contains all six original languages. Encore prepares the artwork and applies localization patches locally, without modifying your original ROM file.
 4. Later launches use the locally imported cartridge. Adjust language, camera and soundtrack in the game's options. Back up `rush.sav` before changing builds.
