@@ -12,6 +12,9 @@
 !/TESTING.md
 !/assets/
 !/assets/sonic-rush-encore-icon.png
+!/assets/sonic-rush-encore.ico
+!/assets/encore-cover.png
+!/assets/encore-wizard-sidebar.png
 !/licenses/
 !/licenses/*.md
 !/licenses/*.txt
@@ -22,11 +25,13 @@
 !/recomp/**/*.cpp
 !/recomp/**/*.c
 !/recomp/**/*.cs
+!/recomp/windows/installer/Encore.iss
 !/recomp/**/*.h
 !/recomp/**/*.hpp
 !/recomp/**/*.inc
 !/recomp/**/*.ps1
-!/recomp/**/*.csv
+!/recomp/**/*.cs
+!/recomp/windows/installer/Encore.issv
 !/recomp/**/*.hlsl
 !/recomp/**/*.cmake
 !/recomp/AndroidManifest.xml
