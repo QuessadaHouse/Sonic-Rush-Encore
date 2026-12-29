@@ -4,9 +4,9 @@
 
 **An independent fan-made enhancement fork of Sonic Rush Rescreened.** Built by Quessada House, based on [Sonic Rush Rescreened v0.9.2 beta](https://github.com/lachateauquay/Sonic-Rush-Rescreened) by laChateauQuay. Encore has its own direction and is not a replacement for Rescreened.
 
-> **Installer temporarily withdrawn (v1.0.0-beta.1).** Microsoft Defender flagged the installer as `Trojan:Win32/Wacatac.B!ml`. We are investigating and have not confirmed a false positive. Do not execute previous downloads or disable security protections. See the [release notice](https://github.com/QuessadaHouse/Sonic-Rush-Encore/releases/tag/v1.0.0-beta.1). Source and tag remain available for transparency.
+> **Security notice — source review only.** The Windows installer for `v1.0.0-beta.1` was flagged by Microsoft Defender as `Trojan:Win32/Wacatac.B!ml`. We suspect a false positive, but no independent verdict has confirmed it. The installer has been withdrawn; do not execute previously downloaded copies, bypass security controls, or build and run this version while the investigation is pending. The source is retained for transparent review. See [SECURITY.md](SECURITY.md) and the [release notice](https://github.com/QuessadaHouse/Sonic-Rush-Encore/releases/tag/v1.0.0-beta.1).
 >
-> **Instalador temporariamente suspenso:** a detecção do Defender está em investigação. Não execute cópias baixadas nem desative as proteções. Consulte o aviso da release.
+> **Aviso de segurança — apenas código-fonte para revisão.** O instalador da versão `v1.0.0-beta.1` foi detectado pelo Microsoft Defender como `Trojan:Win32/Wacatac.B!ml`. Suspeitamos de um falso positivo, mas isso ainda não foi confirmado. O download foi suspenso. Não execute cópias anteriores, desative proteções ou compile e execute esta versão enquanto a investigação está pendente. Consulte [SECURITY.md](SECURITY.md).
 
 ## What's new
 

@@ -3,6 +3,7 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/SECURITY.md
 !/CHANGELOG.md
 !/BUILD-ENCORE.md
 !/LICENSE

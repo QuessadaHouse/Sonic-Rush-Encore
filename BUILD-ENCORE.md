@@ -1,5 +1,7 @@
 # Build and verify Encore on Windows
 
+> **Security hold:** this document records the existing build workflow for source review only. Do not compile and run the suspended version or redistribute the withdrawn installer before the [security investigation](SECURITY.md) is resolved.
+
 ## Prerequisites
 
 - Windows x64, Python 3.11 or later, Git, and a MinGW toolchain containing CMake, Ninja, GCC/G++ and windres.
