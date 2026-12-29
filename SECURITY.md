@@ -11,11 +11,20 @@
 
 Do not run the withdrawn executable, restore quarantined copies, disable antivirus, create exclusions, or build and run this version while the review is pending. Source availability is intended for inspection, not a replacement download or an assurance of safety. There are no ROMs, commercial music, private saves or release executables in this repository.
 
+## Source review findings (29 December 2026)
+
+- Eight locally cached dependency files match the project's pinned SHA-256 values: Python, the upstream source archive, ndsrecomp, arm-recomp-core, recomp-ui, toml++, SDL3, and DXC. This verifies consistency against the pins, not an independent endorsement by each publisher.
+- The 102 selected SDK files already extracted from the SDL3 and DXC archives also matched their archived bytes (no mismatch or missing file in that selection).
+- The ROM importer now checks its embedded runtime fingerprint, verifies the cache against the embedded archive before starting child processes, and rejects missing, altered, substituted, unexpected, or redirected files. Text-fixture tests passed eight checks including malformed paths and modified files.
+- The SDK cache now compares extracted files with the verified archives before compiler tools are used. Two text-fixture regression tests passed. Python source syntax checked.
+- A targeted Defender scan of the Encore folder completed at 16:59 with no new Wacatac detection; the withdrawn installer was no longer present. The user reported other antivirus scans also found no threats. The earlier whole-device scan was interrupted; these results do not validate the withdrawn artifact.
+- No new installer has been built or run as part of this source review. The security status remains pending a verified candidate. Publisher metadata is not a digital signature.
+
 ## Before executable distribution resumes
 
 1. Complete device remediation and review the installer, source changes, third-party dependencies and package manifest.
 2. Verify provenance using pinned dependency integrity checks, a clean build environment and a recorded artifact SHA-256. Review and test any genuinely necessary security fixes.
-3. Request review through the [Microsoft Security Intelligence submission portal](https://www.microsoft.com/en-us/wdsi/filesubmission) or official support when the sample cannot be submitted. Do not claim a false positive without a vendor determination.
+3. If the exact artifact is still detected, request review through the [Microsoft Security Intelligence submission portal](https://www.microsoft.com/en-us/wdsi/filesubmission) or official support. Do not claim a vendor-confirmed false positive without a determination.
 4. Test the verified candidate with normal security protections in an isolated environment before publishing. Document the evidence, remaining limitations, and new artifact hash. Consider trusted code signing for future releases, which is a separate publisher-identity mechanism.
 
 Please report security concerns through GitHub's private vulnerability reporting if available, or an issue containing only the affected version, detection name, file hash and reproducible details. Do not attach suspicious executables, commercial game assets, personal information or credentials to public issues.

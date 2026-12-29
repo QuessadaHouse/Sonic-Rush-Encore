@@ -42,14 +42,27 @@ static class RomPicker {
     }
 
     static string Unpack(string id) {
+        RuntimeIntegrity.CheckId(id);
         string cache = Path.Combine(Home, ".encore");
         string runtime = Path.Combine(cache, id);
-        if (Directory.Exists(runtime)) return runtime;
         Directory.CreateDirectory(cache);
+        RuntimeIntegrity.CheckNotReparse(cache);
+        using (var payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload")) {
+            if (payload == null || RuntimeIntegrity.Digest(payload) != id)
+                throw new IOException("Embedded runtime fingerprint does not match.");
+        }
+        if (Directory.Exists(runtime)) {
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload"))
+            using (var archive = new ZipArchive(stream)) RuntimeIntegrity.Verify(archive, runtime);
+            return runtime;
+        }
         string stage = Path.Combine(cache, Guid.NewGuid().ToString("N"));
         try {
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload"))
-            using (var archive = new ZipArchive(stream)) archive.ExtractToDirectory(stage);
+            using (var archive = new ZipArchive(stream)) {
+                archive.ExtractToDirectory(stage);
+                RuntimeIntegrity.Verify(archive, stage);
+            }
             Directory.Move(stage, runtime);
         } finally {
             if (Directory.Exists(stage)) Directory.Delete(stage, true);

@@ -15,6 +15,31 @@ ARCHIVES = [
 ]
 
 
+def verify_cached_member(package, item, gpu):
+    member = package.getinfo(item)
+    target = gpu / item
+    # A validated archive does not imply that already-extracted
+    # tools are intact. Refuse redirected or modified cached files.
+    if not target.resolve().is_relative_to(gpu.resolve()):
+        raise ValueError("GPU SDK archive path escapes cache: " + item)
+    for path_part in (target, *target.parents):
+        if path_part == gpu.parent:
+            break
+        if path_part.is_symlink() or (hasattr(path_part, "is_junction") and path_part.is_junction()):
+            raise ValueError("Redirected GPU SDK cache path: " + item)
+    if not target.exists():
+        package.extract(member, gpu)
+    if member.is_dir():
+        if not target.is_dir():
+            raise ValueError("Missing GPU SDK directory: " + item)
+        return
+    if not target.is_file():
+        raise ValueError("Missing GPU SDK cache file: " + item)
+    with package.open(member) as expected, target.open("rb") as actual:
+        if hashlib.file_digest(expected, "sha256").digest() != hashlib.file_digest(actual, "sha256").digest():
+            raise ValueError("GPU SDK cache integrity check failed: " + item)
+
+
 def prepare(out, here):
     gpu = out / "gpu"
     cache = Path(os.environ.get("RUSH_GPU_CACHE", out))
@@ -33,8 +58,7 @@ def prepare(out, here):
         with zipfile.ZipFile(path) as package:
             for item in package.namelist():
                 if ("x86_64-w64-mingw32/" in item or "bin/x64/" in item or "LICENSE" in item):
-                    if not (gpu/item).exists():
-                        package.extract(item, gpu)
+                    verify_cached_member(package, item, gpu)
     dxc = gpu / "bin/x64/dxc.exe"
     arrays = []
     for fmt in ("dxil", "spirv"):

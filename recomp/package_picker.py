@@ -74,7 +74,7 @@ def windows(play):
         "/r:System.IO.Compression.dll","/r:System.IO.Compression.FileSystem.dll","/r:System.Windows.Forms.dll",
         f"/win32icon:{icon}",
         f"/resource:{payload},payload", f"/resource:{fingerprint},runtime-id",
-        f"/out:{OUT/'SonicRushEncore.exe'}",Path("recomp/windows/RomPicker.cs").resolve())
+        f"/out:{OUT/'SonicRushEncore.exe'}",Path("recomp/windows/RomPicker.cs").resolve(), Path("recomp/windows/RuntimeIntegrity.cs").resolve())
 
 
 def android_python(stage, abi, armv7_python):
