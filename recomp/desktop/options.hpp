@@ -1,19 +1,50 @@
 #pragma once
+#include "localized_options.hpp"
 
 namespace desktop {
+struct LanguageSetting {
+    static constexpr const char* codes[]={"en","fr","de","it","es","ja","pt-BR"};
+    static constexpr int total=7;
+    static int read() {
+        auto f=fopen("language.cfg","r"); if(!f) return 0;
+        char code[16]{}; int n=fscanf(f,"%15s",code); fclose(f);
+        if(n==1) for(int i=0;i<total;i++) if(!strcmp(code,codes[i])) return i;
+        return 0;
+    }
+    static bool write(int index) {
+        if(index<0 || index>=total) return false;
+        auto f=fopen("language.cfg.tmp","w"); if(!f) return false;
+        int bytes=fprintf(f,"%s\n",codes[index]);
+        return fclose(f)==0 && bytes>0 && MoveFileExA("language.cfg.tmp","language.cfg",MOVEFILE_REPLACE_EXISTING);
+    }
+};
+struct SoundtrackSetting {
+    static bool read() {
+        auto f=fopen("soundtrack.cfg","r");if(!f)return false;
+        char value[16]{};const int n=fscanf(f,"%15s",value);fclose(f);
+        return n==1 && !strcmp(value,"hd-clean");
+    }
+    static bool write(bool hd) {
+        auto f=fopen("soundtrack.cfg.tmp","w");if(!f)return false;
+        const int n=fprintf(f,"%s\n",hd?"hd-clean":"vanilla");
+        return fclose(f)==0 && n>0 && MoveFileExA("soundtrack.cfg.tmp","soundtrack.cfg",MOVEFILE_REPLACE_EXISTING);
+    }
+};
 struct Options {
-    enum { LCD, Camera, Zoom, BossZoom, Volume, Stick, Reticle, Resolution, Backend, Mode, VSync, Buffer, Count };
+    enum { LCD, Camera, Zoom, BossZoom, Volume, Stick, Reticle, Language, Soundtrack, Resolution, Backend, Mode, VSync, Buffer, Count };
     static constexpr int modes[][2]={
 #include "resolutions.inc"
     };
     static constexpr int resolutions=sizeof(modes)/sizeof(modes[0]);
-    static constexpr int counts[]={7,3,5,5,6,3,2,resolutions,3,3,2,2};
+    static constexpr int counts[]={7,3,5,5,6,3,2,7,2,resolutions,3,3,2,2};
     static constexpr const char* drivers[]={"D3D11","direct3d12","vulkan"};
     enum { Windowed, Borderless, Fullscreen };
     static constexpr int displayBar=resolutions+3+3+2+2;
     static constexpr int desktopSizeBar=displayBar+1, desktopBars=desktopSizeBar+1;
     bool displayPage=false, consumeBack=false;
     int volume=5,stick=0,reticle=0;
+    int language=LanguageSetting::read(),activeLanguage=language; bool languageApply=false;
+    bool soundtrackHD=SoundtrackSetting::read(),activeSoundtrackHD=soundtrackHD,soundtrackAvailable=false,soundtrackApply=false;
     static constexpr int commonBars=7+3+5+5+6+3+2;
     int resolution=3,backend=0,mode=Windowed;
     bool vsync=false,triple=false;
@@ -21,8 +52,8 @@ struct Options {
     int steps[Count]{};
     int reveal=32;
     bool selected=false,visible=false,ready=false;
-    std::vector<uint32_t> canvas,android,desktop;
-    unsigned char font[35*8]{};
+    std::vector<uint32_t> canvas,android,desktop,languageBars,soundtrackBars;
+    unsigned char font[35*8]{}; std::map<std::string,LocalizedMask> tagMasks;
     static constexpr int height=288,barSize=200*22;
     int columns=0;
     const char* message=nullptr;
@@ -77,7 +108,49 @@ struct Options {
             return ok;
         };
         ready=load("lcd-font.bin",android,commonBars,true) &&
-              load("desktop-bars.bin",desktop,desktopBars,false);
+              load("desktop-bars.bin",desktop,desktopBars,false) && load("language-bars.bin",languageBars,LanguageSetting::total,false);
+        if(ready) {
+            soundtrackBars.resize(4*barSize);
+            for(int active=0;active<2;++active) {
+                const auto* clean=desktop.data()+(active*desktopBars+resolutions+6)*barSize;
+                for(int v=0;v<2;++v){auto* dst=soundtrackBars.data()+(active*2+v)*barSize;
+                    std::copy_n(clean,barSize,dst);
+                    localize_bar(dst,activeLanguage,47,locale_text(activeLanguage,48+v),active,true,clean);
+                }
+            }
+            tagMasks["ORIGINAL OR CD AUDIO"]=localized_mask(locale_text(activeLanguage,50),280,9);
+            tagMasks["CD AUDIO PACK NOT AVAILABLE"]=localized_mask(locale_text(activeLanguage,51),280,9);
+            tagMasks["A TO APPLY AND RESTART"]=localized_mask(locale_text(activeLanguage,52),280,9);
+        }
+        if(ready && activeLanguage!=0) {
+            const int lang=activeLanguage;
+            static constexpr const wchar_t* names[]={L"ENGLISH",L"FRANÇAIS",L"DEUTSCH",L"ITALIANO",L"ESPAÑOL",L"日本語",L"PORTUGUÊS"};
+            const int captions[]={0,1,2,3,4,5,6};
+            const int values[][7]={{14,16,-1,-1,-1,-1,-1},{16,-1,17,-1,-1,-1,-1},{-1,-1,-1,-1,-1,-1,-1},{-1,-1,-1,-1,-1,-1,-1},{14,-1,-1,-1,-1,-1,-1},{18,19,20,-1,-1,-1,-1},{14,15,-1,-1,-1,-1,-1}};
+            for(int active=0;active<2;active++){
+                // Short OFF/ON value bar stays available as a clean source.
+                std::vector<uint32_t> clean(android.begin()+(active*commonBars)*barSize,android.begin()+(active*commonBars+1)*barSize);
+                int index=0;
+                for(int group=0;group<7;group++)for(int v=0;v<counts[group];v++,index++){
+                    int key=values[group][v];localize_bar(android.data()+(active*commonBars+index)*barSize,lang,captions[group],key<0?nullptr:locale_text(lang,key),active,false,clean.data());
+                }
+                std::vector<uint32_t> cleanDesktop(desktop.begin()+(active*desktopBars+resolutions+6)*barSize,desktop.begin()+(active*desktopBars+resolutions+7)*barSize);
+                for(int v=0;v<desktopBars;v++){
+                    int cap=8,key=-1;
+                    if(v>=resolutions && v<resolutions+3)cap=9;
+                    else if(v>=resolutions+3 && v<resolutions+6){cap=10;key=21+v-resolutions-3;}
+                    else if(v>=resolutions+6&&v<resolutions+8){cap=11;key=14+v-resolutions-6;}
+                    else if(v>=resolutions+8&&v<resolutions+10){cap=12;key=24+v-resolutions-8;}
+                    else if(v==displayBar){cap=13;key=26;}
+                    else if(v==desktopSizeBar){cap=8;key=27;}
+                    localize_bar(desktop.data()+(active*desktopBars+v)*barSize,lang,cap,key<0?nullptr:locale_text(lang,key),active,true,cleanDesktop.data());
+                }
+                for(int v=0;v<LanguageSetting::total;v++)
+                    localize_bar(languageBars.data()+(active*LanguageSetting::total+v)*barSize,lang,7,names[v],active,true,cleanDesktop.data());
+            }
+            static constexpr const char* keys[]={"DISPLAY","OPTIONS","CHANGE THE LCD GRID","CHANGE CAMERA FRAMING","SHOW MORE OR LESS TERRAIN","SHOW MORE OF THE BOSS ARENA","SET THE GAME VOLUME","SET THE ANALOG STICK DEAD ZONE","MARK HOMING ATTACK TARGETS","PRESS A TO APPLY AND RESTART","FULLSCREEN USES DESKTOP SIZE","CHANGE WINDOW SIZE","CHANGE GRAPHICS BACKEND","CHANGE WINDOW MODE","SYNC TO THE MONITOR","TRIPLE CAN ADD INPUT DELAY","OPEN DISPLAY SETTINGS","CANNOT SAVE SETTINGS","MODE UNAVAILABLE","DISPLAY SETTING UNAVAILABLE"};
+            for(int k=0;k<20;k++)tagMasks[keys[k]]=localized_mask(locale_text(lang,k==0?13:27+k),280,9);
+        }
         return ready;
     }
 
@@ -156,6 +229,12 @@ struct Options {
             if(pressed&49) { displayPage=true; sound=0; }
             return keys&~49;
         }
+        if(!displayPage && cursor==Soundtrack && (pressed&1)) {
+            soundtrackApply=true; sound=0; return keys&~49;
+        }
+        if(!displayPage && cursor==Language && (pressed&1)) {
+            languageApply=true; sound=0; return keys&~49;
+        }
         if(pressed&49) {
             delta=(pressed&32)?-1:1;
             sound=(pressed&1)?0:4;
@@ -173,6 +252,17 @@ struct Options {
         }
     }
     void tag(int y,const char* text) {
+        auto it=tagMasks.find(text);
+        if(it!=tagMasks.end() && it->second.w>0){
+            auto& m=it->second;int width=m.w+6;
+            for(int j=0;j<14;j++){
+                auto line=&canvas[(y+j)*columns+(columns-width)/2];int inset=(j==0||j==13)?2:0;
+                std::fill(line+inset,line+width-inset,0xff081031);
+                int sy=j-(14-m.h)/2;
+                if(sy>=0&&sy<m.h)for(int x=0;x<m.w;x++)if(m.p[sy*m.w+x])line[3+x]=0xffffffff;
+            }
+            return;
+        }
         int width=5;
         for(auto p=text;*p;p++) width+=advance(*p);
         const char* letters="ABCDEFGHIJKLMNOPRSTUVWXYZ0123456789";
@@ -195,7 +285,7 @@ struct Options {
         visible=ready && option>0;
         selected=visible && (option&1);
         if(!selected) displayPage=false;
-        if(!visible) { cursor=0; std::fill_n(steps,Count,0); return false; }
+        if(!visible) { language=activeLanguage; soundtrackHD=activeSoundtrackHD; cursor=0; std::fill_n(steps,Count,0); return false; }
         const auto* src=nds_gpu2d_framebuffer(1);
         const bool entering=option&2;
         if(entering) reveal=0;
@@ -226,7 +316,7 @@ struct Options {
             for(int x=inset;x<10;x++)
                 canvas[(y+1)*columns-10+x]=x<inset+2?0xff000000:0xfffbfbfb;
         }
-        int values[]={lcd,camera,(zoom+4)%5,(bossZoom+4)%5,volume,stick,reticle,resolution,backend,mode,vsync,triple};
+        int values[]={lcd,camera,(zoom+4)%5,(bossZoom+4)%5,volume,stick,reticle,language,int(soundtrackHD),resolution,backend,mode,vsync,triple};
         constexpr int slide[]={64,61,58,57,56};
         for(int index=scroll;index<scroll+rows;index++) {
             // Only Player Data has a complete source during the unfold.
@@ -244,10 +334,12 @@ struct Options {
                 left=slide[steps[row]];
                 int offset=values[row];
                 for(int n=row<Resolution?0:Resolution;n<row;n++) offset+=counts[n];
+                if(row==Language) offset=language;
+                if(row==Soundtrack) offset=int(soundtrackHD);
                 if(row==Resolution && !displayPage) offset=displayBar;
                 else if(row==Resolution && mode==Fullscreen) offset=desktopSizeBar;
-                if(active) offset+=row<Resolution?commonBars:desktopBars;
-                bar=(row<Resolution?android:desktop).data()+offset*barSize;
+                if(active) offset+=row==Language?LanguageSetting::total:row==Soundtrack?2:(row<Resolution?commonBars:desktopBars);
+                bar=(row==Language?languageBars:row==Soundtrack?soundtrackBars:(row<Resolution?android:desktop)).data()+offset*barSize;
             }
             if(left>=246) continue;
             const int remaining=std::max(0,12-age);
@@ -276,7 +368,8 @@ struct Options {
             }
         }
         const char* help[]={"CHANGE THE LCD GRID","CHANGE CAMERA FRAMING","SHOW MORE OR LESS TERRAIN","SHOW MORE OF THE BOSS ARENA",
-                            "SET THE GAME VOLUME","SET THE ANALOG STICK DEAD ZONE","MARK HOMING ATTACK TARGETS",
+                            "SET THE GAME VOLUME","SET THE ANALOG STICK DEAD ZONE","MARK HOMING ATTACK TARGETS","PRESS A TO APPLY AND RESTART",
+                            soundtrackAvailable?(soundtrackHD!=activeSoundtrackHD?"A TO APPLY AND RESTART":"ORIGINAL OR CD AUDIO"):"CD AUDIO PACK NOT AVAILABLE",
                             mode==Fullscreen?"FULLSCREEN USES DESKTOP SIZE":"CHANGE WINDOW SIZE",
                             "CHANGE GRAPHICS BACKEND","CHANGE WINDOW MODE",
                             "SYNC TO THE MONITOR","TRIPLE CAN ADD INPUT DELAY"};

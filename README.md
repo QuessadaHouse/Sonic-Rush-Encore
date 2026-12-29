@@ -1,33 +1,50 @@
-![Sonic Rush Rescreened banner](assets/sonic-rush-rescreened-banner.svg)
+<p align="center"><img src="assets/sonic-rush-encore-icon.png" alt="Encore icon" width="96"></p>
 
-# Sonic Rush Rescreened v0.9.2 — Windows PC and Android Public Beta
+# Sonic Rush Encore
 
-**[Download v0.9.2 beta](../../releases/tag/v0.9.2-beta)** · [Developer guide](TESTING.md) · [How it works](ARCHITECTURE.md)
+**An independent fan-made enhancement fork of Sonic Rush Rescreened.** Built by Quessada House, based on [Sonic Rush Rescreened v0.9.2 beta](https://github.com/lachateauquay/Sonic-Rush-Rescreened) by laChateauQuay. Encore has its own direction and is not a replacement for Rescreened.
 
-1. Download the file for your device under **Assets**.
-   - **Windows 10 or 11 PC (x64)** — Put `SonicRushRescreened.exe` in a writable folder and open it.
-   - **Android 10 or later (ARM64)** — Install `SonicRushRescreened-arm64-v8a.apk` and open **Sonic Rush Rescreened**.
-   - **Android 10 or later (32-bit ARM, experimental)** — Install `SonicRushRescreened-armeabi-v7a.apk`. Your device needs OpenGL ES 3.0.
-2. Choose your own **Sonic Rush (USA) revision 0** ROM. It must be an uncompressed `.nds` file, 64 MiB, with CRC32 `3D630830`. On Android, tap **Choose file** to open the system file picker.
-3. Let the game prepare its artwork on first launch. Later launches reuse your imported ROM. Both apps work offline once you have the download and your ROM.
+> **Public beta v1.0.0-beta.1 (Windows x64):** [Download Sonic Rush Encore](https://github.com/QuessadaHouse/Sonic-Rush-Encore/releases/tag/v1.0.0-beta.1). A visual stretch can still occur during the glider landing transition in Altitude Limit. Compatibility outside the tested Windows system is not yet certified.
 
-The downloads contain the precompiled port. Artwork is extracted from your ROM on your device.
+## What's new
 
-**Built on** [Fantasy003’s rush05-recomp](https://github.com/Fantasy003/rush05-recomp), [ndsrecomp](https://github.com/RetroPortingToolKit/ndsrecomp) and [melonDS](https://github.com/melonDS-emu/melonDS). The [Sonic Rush decompilation and Dreamcast work](https://github.com/Wangblows2000/Sonic-Rush-Decomp/tree/dreamcast-port), [rushrecomp](https://github.com/Tekkra-Pi/rushrecomp) and [SonicRushTrilogy](https://github.com/SanicSlopball/SonicRushTrilogy) made this possible. [Full credits and terms](NOTICE.md).
+- Seven selectable languages: English, Japanese, French, German, Italian, Spanish, and Brazilian Portuguese.
+- Brazilian Portuguese dialogue, menus, stage selection and results; restored language selection for the original localized versions.
+- Contextual camera adaptations to make hazards, routes and movement originally split across two screens readable on one display.
+- Special Stages playable with controller or mouse, adjusted action prompts and retry support.
+- Optional locally imported CD-quality soundtrack for verified cues; original Nintendo DS soundtrack remains available and is the default.
+- Frame-pacing, cutscene audio and visual fixes.
 
-## Back up your save
+## How to play (Windows)
 
-- **Windows PC** — Copy `rush.sav` from the folder containing the EXE.
-- **Android** — After saving in-game, open **Files** and choose **Sonic Rush Rescreened** in the side menu. Long-press `rush.sav`, open the **⋮** menu, choose **Copy to…**, and select **Downloads** or another folder.
+1. Download `SonicRushEncore.exe` from the [official Releases page](https://github.com/QuessadaHouse/Sonic-Rush-Encore/releases).
+2. Put it in a new writable folder separate from your Rescreened installation.
+3. Open it and select **your own unmodified Sonic Rush (USA) revision 0 Nintendo DS cartridge dump**. The verified ROM contains all six original languages. Encore prepares the artwork and applies localization patches locally, without modifying your original ROM file.
+4. Later launches use the locally imported cartridge. Adjust language, camera and soundtrack in the game's options. Back up `rush.sav` before changing builds.
 
-If you installed an older Android build from the builder, copy your save before replacing that installation. Android may require you to uninstall a build signed with a different key. Uninstalling erases the app’s local data.
+Supported cartridge: 64 MiB (67,108,864 bytes), CRC32 `3D630830`, SHA-256 `9fb3c797f08fd69d7f52f1266d2f0ab6c37727a3b4e808910d5d5a9599b26986`.
 
-## Why I made this
+### Optional CD audio
 
-I wanted to play Sonic Rush on modern hardware with one screen. The original makes great use of two small, low resolution screens, but it can be hard to see where you’re going. Playing it on modern handhelds and devices can be difficult unless you have a very tall aspect ratio or 2 screens, and even then the viewport of Sonic Rush originally feels a bit cramped. Rescreened gives you a wider view, adjustable zoom and camera framing, and menus that use the extra space. I hope seeing farther ahead makes a few of those bottomless pits less frustrating. Try **Options** or press **R3** while paused in a regular act to cycle zoom.
+The installer does not contain commercial music. To use an album you already own, run `SonicRushEncore.exe --import-cd` after the first ROM import. Select the local album FLAC folder and your local FFmpeg executable. The importer validates the supported tracks; missing or mismatched tracks continue using DS audio. Only the verified cues are currently supported.
 
-**My work on Rescreened was entirely vibe-coded with AI.** Expanding the camera meant cataloguing close to a thousand distinct object cases and fixing hundreds of bugs. Across 14 acts, I counted 972 combinations of act, object list and type. That includes 328 distinct type IDs across the decoration and event lists. For example, a collapsible platform can stay on screen after it collapses and the original game has stopped drawing it. Making it stay visible without changing when you can land on it is the kind of problem that made AI useful here. The upstream projects deserve credit for their own work.
+## Português (Brasil)
 
-If you disagree with using AI, feel free to skip this project entirely. I made it for my own enjoyment. I’m sharing it for free so other people can save the time and money I’ve already spent on it.
+Encore é um fork independente do Sonic Rush Rescreened. O instalador exige a ROM original **Sonic Rush (USA) revision 0**, gera os arquivos localmente e preserva o dump fornecido. São sete idiomas, incluindo tradução PT-BR dos diálogos e menus, câmera adaptativa, Special Stages no controle ou mouse, retry e opção de importar sua própria trilha de CD. Não distribuímos ROM, saves ou músicas comerciais.
 
-This is an unofficial fan project, independent of SEGA, Sonic Team, Dimps and Nintendo. The game and its marks belong to their respective owners. Rescreened’s original source is offered under [GPL-3.0-or-later](LICENSE). Separate tools have their own terms.
+## Build from source
+
+See [BUILD-ENCORE.md](BUILD-ENCORE.md) for the tested Windows build and package audit workflow. The pre-release build requires a locally supplied cartridge and pinned open-source dependencies; generated banks, private test data and binaries are excluded from Git.
+
+## Credits and license
+
+- Original game: SEGA, Sonic Team and Dimps.
+- Original PC/Android port, single-screen foundation and upstream work: **laChateauQuay / Sonic Rush Rescreened**.
+- Encore additions: **Wesley Quessada / Quessada House**, fan translation, localization, adaptations, implementation and testing.
+- Other upstream contributors and libraries: see [NOTICE.md](NOTICE.md).
+
+GPL-covered source remains **GPL-3.0-or-later**. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) for upstream dependency terms. This unofficial fan project is unaffiliated with SEGA. No original ROM, commercial soundtrack, extracted game asset package, save or proprietary game data archive is included.
+
+## Feedback
+
+Use [GitHub Issues](https://github.com/QuessadaHouse/Sonic-Rush-Encore/issues). Include the Encore version, operating system, hardware, language, zone/act, what happened, and reproducible steps. Do not upload ROMs, saves containing personal information, commercial audio or private credentials.

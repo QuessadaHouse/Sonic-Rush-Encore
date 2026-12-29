@@ -1,3 +1,4 @@
+#include "boss_speech.hpp"
 extern const uint32_t* android_map_portrait(int,int&);
 extern const uint32_t* android_map_landscape(int&,int&,const uint32_t*&);
 extern bool android_world_black();
@@ -41,6 +42,48 @@ class SingleScreen {
         bossOverlay=true;
         return true;
     }
+    bool drawBossSpeech(const uint32_t* status,uint32_t* output,int width,bool hp=true) const {
+#ifdef _WIN32
+        // The owner prefers a clean single-screen boss arena. Keep native
+        // dialogue banks and cutscenes, but don't transplant support chatter.
+        (void)status; (void)output; (void)width; (void)hp;
+        return false;
+#else
+        // Same-tick native artwork only. The boss timer can stop briefly for
+        // Dead Line's original clash/QTE: do not cover its native prompts.
+        const bool normalVictory=scene==SonicScene::BossVictory && !sceneWork &&
+            (sonic_arm9_word(0x022c457c)&255u)!=6u;
+        if(scene!=SonicScene::BossBattle && !normalVictory) return false;
+        if((sonic_arm9_word(0x022c4ef0)&1u) || stage_pause_active() || !rush_boss_panel(status)) return false;
+        return boss_speech::draw(status,output,width,
+            scene==SonicScene::BossBattle && sonic_arm9_word(0x022c4580)<60u,hp);
+#endif
+    }
+#ifdef _WIN32
+    void drawBossHealth(const uint32_t* status,uint32_t* out,int width) {
+        const auto r=boss_hud::layout(width,scene==SonicScene::BossBattle &&
+                                      sonic_arm9_word(0x022c4580)<60u);
+        const auto* native=status+81*W+18;
+        constexpr uint32_t key=0xff696969u;
+        // The original gray backdrop is keyed out. Keep a one-pixel dark
+        // outline ONLY in transparent pixels immediately around label ink,
+        // so white lettering remains legible even over a bright moon/sky.
+        // All nontransparent source pixels still copy at 1:1.
+        if(out) for(int y=6;y<=24;++y) for(int x=29;x<=75;++x) {
+            if(native[y*W+x]!=key) continue;
+            bool ink=false;
+            for(int dy=-1;dy<=1;++dy) for(int dx=-1;dx<=1;++dx) {
+                const int sx=x+dx,sy=y+dy;
+                if(sx<30 || sx>74 || sy<7 || sy>23) continue;
+                const uint32_t c=native[sy*W+sx];
+                ink |= c!=key && ((c>>16)&255)>=140 && ((c>>8)&255)>=140 && (c&255)>=140;
+            }
+            if(ink) out[(r.y+y)*width+r.x+x]=0xff202020u;
+        }
+        overlay(native,W,boss_hud::w,boss_hud::h,r.x,r.y,
+                boss_hud::w,boss_hud::h,key,out,width);
+    }
+#endif
     static constexpr int menuRows=288;
     int menuCenter=0,menuTop=0;
 
@@ -393,7 +436,16 @@ class SingleScreen {
         std::copy_n(mapUnderlay.data(),span*mapRows,out);
         const bool pause=scene==SonicScene::ZonePause;
         mapX=margin;
-        mapY=pause?0:(mapRows-H)/2;
+        // The native pause panel is docked to the LCD top, so it has no
+        // upper frame edge. Reuse its own bottom cap, vertically reflected,
+        // for the floating layout. Keep every original row and hit region.
+        const int cap=pause?std::min(8,last-first+1):0;
+        mapY=pause?(mapRows-(last-first+1+cap))/2-first+cap:(mapRows-H)/2;
+        if(pause) for(int y=0;y<cap;++y) for(int x=0;x<W;++x) {
+            const auto pixel=lcd[(last-y)*pitch+x];
+            if(pixel>>24==0xfe)
+                out[(first+mapY-cap+y)*span+x+mapX]=pixel|0xff000000u;
+        }
         for(int y=first;y<=last;++y) for(int x=0;x<W;++x) {
             auto pixel=lcd[y*pitch+x];
             if(pixel>>24!=0xfe) continue;
@@ -538,6 +590,44 @@ public:
     int menuHeight() const { return carouselRows?carouselRows:mapSpan?mapRows:menuCenter?menuRows:H; }
     // Preserve white loading frames between the native LCD and wide cards.
     // Call only after ruling out an expanded world or a composed menu.
+    // Cinematic-only fallback for an incomplete panorama or fixed art.
+    // Copy the native center byte-for-byte. Flat edge strips keep their exact
+    // colours; busy edges get a single uniform matching backdrop colour.
+    // It never runs for Gameplay (including the protected Altitude glider).
+    void cinemaMatte(const uint32_t* src,int width,bool requireFlat=false) {
+        if(!src || width<=W || width>maxMapWidth) return;
+        const auto flat=[&](bool right) {
+            const int x=right?W-1:0, step=right?-1:1;
+            for(int y=0;y<H;++y) for(int k=1;k<8;++k)
+                if(src[y*W+x+k*step]!=src[y*W+x]) return false;
+            return true;
+        };
+        const bool flatLeft=flat(false),flatRight=flat(true);
+        // For unknown fixed art, preserve the original aperture if there is
+        // no authored solid edge backing to continue.
+        if(requireFlat && (!flatLeft || !flatRight)) return;
+        const auto dominant=[&](bool right) {
+            const int x=right?W-1:0,step=right?-1:1;
+            std::array<uint32_t,8*H> colors{};
+            size_t n=0;for(int y=0;y<H;++y)for(int k=0;k<8;++k)
+                colors[n++]=src[y*W+x+k*step]|0xff000000u;
+            std::sort(colors.begin(),colors.end());
+            uint32_t best=colors.front();size_t count=0;
+            for(size_t i=0;i<n;) {
+                size_t j=i+1;while(j<n && colors[j]==colors[i])++j;
+                if(j-i>count){count=j-i;best=colors[i];}i=j;
+            }
+            return best;
+        };
+        const auto leftColor=flatLeft?0u:dominant(false),rightColor=flatRight?0u:dominant(true);
+        mapWidth=width;const int left=(width-W)/2;
+        for(int y=0;y<H;++y) {
+            const auto* line=src+y*W;auto* dst=mapCanvas.data()+y*width;
+            std::fill_n(dst,left,flatLeft?line[0]:leftColor);
+            std::copy_n(line,W,dst+left);
+            std::fill_n(dst+left+W,width-W-left,flatRight?line[W-1]:rightColor);
+        }
+    }
     void extendLoading(const uint32_t* src,int width) {
         width=std::clamp(width,W,maxMapWidth);
         if(!src || (src[0]&0xffffff)!=0xffffff ||
@@ -707,7 +797,13 @@ public:
             }
         }
         bool automatic=mode==0;
-        const bool arena=automatic && next==SonicScene::BossBattle;
+        const bool victory=automatic && next==SonicScene::BossVictory;
+        const bool ascent=automatic && next==SonicScene::BossTransition;
+        const bool extraIntro=automatic && next==SonicScene::StageIntro;
+        const bool clash=victory && !sceneWork &&
+            (sonic_arm9_word(0x022c457c)&255u)==6u &&
+            (rush_boss_panel(nds_gpu2d_framebuffer(0)) || rush_boss_panel(nds_gpu2d_framebuffer(1)));
+        const bool arena=automatic && (next==SonicScene::BossBattle || clash);
         bossOverlay=false;
         if(!arena) bossPanelReady=false;
         // Keep the original 1x perspective. The arena needs a gentler
@@ -720,7 +816,7 @@ public:
             promptDelay=0;
             promptLayers.clear();
         }
-        const int raster=(arena || special) ? (requestedMapWidth+63)&~63 : W;
+        const int raster=(arena || special || victory || ascent) ? (requestedMapWidth+63)&~63 : W;
         const bool resizing=nds_gpu3d_output_width()!=raster;
         if(resizing && !nds_gpu3d_resize_output(raster))
             requestedMapWidth=W;
@@ -753,6 +849,8 @@ public:
                     next==SonicScene::SpecialStagePlay?NdsSonicPanorama::SpecialTrack:
                     NdsSonicPanorama::SpecialEmeralds;
             else if(arena && requestedMapWidth>W) panorama=NdsSonicPanorama::BossBattle;
+            else if(ascent && requestedMapWidth>W) panorama=NdsSonicPanorama::BossTransition;
+            else if(victory && requestedMapWidth>W) panorama=NdsSonicPanorama::Scene;
             else if(next==SonicScene::Results && requestedMapWidth>W) panorama=NdsSonicPanorama::Results;
             else if(view.character_art) panorama=NdsSonicPanorama::CharacterArt;
             else if(mapScene && (requestedMapWidth>W || (view.map_stats && (grid&1023)>W))) panorama=NdsSonicPanorama::WorldMap;
@@ -762,7 +860,12 @@ public:
         const int panelWidth=grid?(grid&1023):menuWidth;
         const int span=view.map_stats?std::clamp(panelWidth&~1,W,maxMapWidth):wide;
         const int backdropLcd=view.character_art?0:lcd;
-        nds_gpu2d_set_sonic_panorama(panorama,panorama!=NdsSonicPanorama::None?1u<<backdropLcd:0,
+        // Both ascent cameras are live on alternating DS scanouts. Backend
+        // BossTransition keeps Engine B's native capture edge matte and the
+        // exact special glow mesh; publishing both avoids alternate-frame gaps.
+        const unsigned panoramaLcds=ascent && panorama!=NdsSonicPanorama::None ? 3u :
+            panorama!=NdsSonicPanorama::None ? 1u<<backdropLcd : 0u;
+        nds_gpu2d_set_sonic_panorama(panorama,panoramaLcds,
                                     panorama!=NdsSonicPanorama::None?span:W,0);
         if(panorama==NdsSonicPanorama::WorldMap) nds_gpu2d_set_sonic_world_map(sceneWork);
         if(automatic && next==SonicScene::Other && previous>=0) lcd=previous;
@@ -857,10 +960,15 @@ public:
                     std::copy_n(backdrop,published*H,out);
                     const auto* status=lcd?top:bottom;
                     if(showBossPanel(status)) {
+#ifdef _WIN32
+                        drawBossHealth(status,out,published);
+#else
                         overlay(status+81*W+18,W,98,47,published-77,3,74,36,0xff696969u,out,published);
+#endif
                         if(turtle && lcd==0)
                             overlay(nds_gpu2d_menu_foreground(),W,W,H-16,published-W/2,H-(H-16)/2,
                                     W/2,(H-16)/2,0,out,published);
+                        drawBossSpeech(status,out,published);
                     }
                     return nullptr;
                 }
@@ -872,6 +980,8 @@ public:
                 else {
                     std::copy_n(backdrop,published*H,mapCanvas.data());
                     mapWidth=published;
+                    if(scene==SonicScene::BossVictory)
+                        drawBossSpeech(lcd?top:bottom,mapCanvas.data(),published,false);
                 }
                 return nullptr;
             }
@@ -957,7 +1067,7 @@ public:
                 (art[179*W+8]&0xffffff)>=0xe0e0e0;
             if(ticker)
                 std::copy_n(art+148*W,W*32,canvas.data()+160*W);
-            if(scene==SonicScene::StageReady && wide>W) {
+            if((scene==SonicScene::StageReady || scene==SonicScene::BossEntry) && wide>W) {
                 // The ticker scrolls two texels per frame and wraps every
                 // 128 frames. Continue the same tile across both margins.
                 const int left=(wide-W)/2;
@@ -977,7 +1087,7 @@ public:
                 mapWidth=wide;
                 return nullptr;
             }
-        } else if(view.boss_panel) {
+        } else if(view.boss_panel || clash) {
             for(int i=0;i<2;++i) {
                 auto status=i?bottom:top;
                 if(!showBossPanel(status)) continue;
@@ -986,7 +1096,7 @@ public:
                 // Keep every source texel until the final surface scale.
                 {
 #ifdef _WIN32
-                    overlay(status+81*W+18,W,98,47,W-77,3,74,36,0xff696969u);
+                    if(!(wide>W && arena)) drawBossHealth(status,canvas.data(),W);
 #else
                     panel=status+81*W;
 #endif
@@ -996,10 +1106,32 @@ public:
                         // The final 16 rows are a blank footer on the status LCD.
                         overlay(nds_gpu2d_menu_foreground(),W,W,H-16,W/2,H-(H-16)/2,W/2,(H-16)/2);
                 }
+                if(wide>W && arena) {
+                    cinemaMatte(canvas.data(),wide);
+                    if(mapWidth) {
+#ifdef _WIN32
+                        drawBossHealth(status,mapCanvas.data(),mapWidth);
+#endif
+                        drawBossSpeech(status,mapCanvas.data(),mapWidth);
+                    }
+                    return nullptr;
+                }
+                drawBossSpeech(status,canvas.data(),W);
                 return canvas.data();
             }
+            if(wide>W && arena) cinemaMatte(lcd?bottom:top,wide);
             return nullptr;
-        } else return nullptr;
+        } else {
+            if(wide>W && (arena || victory || ascent || extraIntro || scene==SonicScene::Results)) {
+                cinemaMatte(lcd?bottom:top,wide,extraIntro);
+                if(scene==SonicScene::BossVictory && mapWidth)
+                    drawBossSpeech(lcd?top:bottom,mapCanvas.data(),mapWidth,false);
+            } else if(scene==SonicScene::BossVictory && !sceneWork && rush_boss_panel(lcd?top:bottom)) {
+                std::copy_n(lcd?bottom:top,W*H,canvas.data());
+                if(drawBossSpeech(lcd?top:bottom,canvas.data(),W,false)) return canvas.data();
+            }
+            return nullptr;
+        }
         return canvas.data();
     }
 };

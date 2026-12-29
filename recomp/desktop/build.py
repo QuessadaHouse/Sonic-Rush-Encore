@@ -48,6 +48,13 @@ if "add_library(nds_runner SHARED" not in cmake:
     raise ValueError("Generate the Android host and run port.py first")
 (src / "CMakeLists.txt").write_text(cmake.replace("add_library(nds_runner SHARED", "add_executable(nds_runner"))
 here = Path(__file__).absolute().parent
+# Overlay Encore's maintained runner sources after upstream Android-to-desktop conversion.
+overrides = here.parent / "runner-overrides"
+for source in sorted(overrides.rglob("*")):
+    if source.is_file():
+        target = src / source.relative_to(overrides)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
 # The renderer and ROM-derived bar sheet must use the same indices.
 (out/"resolutions.inc").write_text("".join(f"{{{w},{h}}},\n" for w,h in modes))
 sdl = prepare(out, here)
@@ -66,15 +73,15 @@ subprocess.run(["g++", here/"shaders.cpp", "-o", compiler, "-ld3dcompiler_47"], 
 subprocess.run([compiler, out/"display.inc"], check=True)
 flags = dict(CMAKE_BUILD_TYPE="Release", NDS_BOOTSTRAP_FIRMWARE="ON",
              NDS_ENABLE_COMPUTE_RENDERER="ON", NDS_SDL_BACKEND="SDL3", SDL3_DIR=sdl/"lib/cmake/SDL3",
-             NDSRECOMP_COMPILE_JOBS=16, NDSRECOMP_COMPILER_CACHE="OFF", CMAKE_POLICY_VERSION_MINIMUM="3.5",
-             CMAKE_C_FLAGS_RELEASE="-O1 -DNDEBUG", NDSRECOMP_TOMLPP_HEADER=root/"deps/toml.hpp",
+             NDSRECOMP_COMPILE_JOBS=min(6, int(os.environ.get("RUSH_JOBS", "4"))), NDSRECOMP_COMPILER_CACHE="OFF", CMAKE_POLICY_VERSION_MINIMUM="3.5",
+             CMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG -march=x86-64 -mtune=generic", CMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -march=x86-64 -mtune=generic", NDSRECOMP_TOMLPP_HEADER=root/"deps/toml.hpp",
              NDS_RECOMP_UI_ROOT=host/"ui", NDS_TITLE_BANK_DIR=host/"title-banks",
              NDS_TITLE_ROM_SHA1="bc617530bb9b6e4179f2e54d7816c38676812dde", NDS_TITLE_VERSION="rush05-recomp")
 subprocess.run(["cmake","-G","Ninja","-S",src,"-B",out,*[f"-D{k}={str(v).replace(chr(92),'/')}" for k,v in flags.items()]],check=True)
 subprocess.run(["ninja","-C",out,"-j" + os.environ.get("RUSH_JOBS","16"),"nds_runner"],check=True)
 play = Path(os.environ.get("RUSH_PLAY_DIR", out / "play"))
 play.mkdir(exist_ok=True)
-shutil.copy2(out / "nds_runner.exe", play / "SonicRushRescreened.exe")
+shutil.copy2(out / "nds_runner.exe", play / "SonicRushEncore.exe")
 shutil.copy2(sdl/"bin/SDL3.dll",play)
 shutil.copy2(sdl.parent/"LICENSE.txt",play/"SDL3-LICENSE.txt")
 if runtime_only:

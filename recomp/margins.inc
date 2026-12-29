@@ -28,6 +28,18 @@ static void latch(u32 flags){
 }
 static void capture(GPU3D& gpu,const Vertex* src,int count,u32 CurPolygonAttr,
                     u32 TexParam,u32 TexPalette,u32 FlushAttributes,bool facingview) {
+    // Glider landing: clip a copy against the Z volume before computing
+    // perspective bounds when a vertex crosses behind the eye.
+    Vertex nearClipped[10]{};
+    bool behind=false;
+    if(margins::gliderLandingNearClip)
+        for(int i=0;i<count;i++) behind |= src[i].Position[3]<=0;
+    if(behind) {
+        std::copy_n(src,count,nearClipped);
+        count=ClipAgainstPlane<2,true>(gpu,nearClipped,count,0);
+        if(count<3) return;
+        src=nearClipped;
+    }
     // Most submissions are entirely inside the original viewport.
     bool inside=true;
     for(int i=0;i<count;i++){

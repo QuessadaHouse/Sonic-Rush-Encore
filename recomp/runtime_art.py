@@ -41,6 +41,12 @@ def prepare(source, destination, windows=False):
             bars = work / "desktop-bars.bin"
             bars.write_bytes(desktop_bars(rom))
             names.append(bars)
+            if __package__:
+                from .encore_assets import generate
+            else:
+                from encore_assets import generate
+            generate(staged_rom, work)
+            names.extend(x for x in work.iterdir() if x.suffix in {'.rum', '.bb'} or x.name=='language-bars.bin')
         for file in names:
             file.replace(destination / file.name)
         if windows:

@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 static class RomPicker {
     static readonly string Home = AppDomain.CurrentDomain.BaseDirectory;
-    const string Title = "Sonic Rush Rescreened";
+    const string Title = "Sonic Rush Encore";
     const string RomHash = "9fb3c797f08fd69d7f52f1266d2f0ab6c37727a3b4e808910d5d5a9599b26986";
 
     static bool ValidRom(string path) {
@@ -31,7 +31,7 @@ static class RomPicker {
     }
 
     static string Unpack(string id) {
-        string cache = Path.Combine(Home, ".rescreened");
+        string cache = Path.Combine(Home, ".encore");
         string runtime = Path.Combine(cache, id);
         if (Directory.Exists(runtime)) return runtime;
         Directory.CreateDirectory(cache);
@@ -46,7 +46,7 @@ static class RomPicker {
         return runtime;
     }
 
-    static void Play(string requested) {
+    static void Play(string requested, bool setupOnly = false) {
         string cachedRom = Path.Combine(Home, "game.nds");
         string rom = requested ?? (ValidRom(cachedRom) ? cachedRom : ChooseRom());
         if (rom == null) return;
@@ -55,11 +55,20 @@ static class RomPicker {
         using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("runtime-id"))
         using (var reader = new StreamReader(stream)) id = reader.ReadToEnd().Trim();
         string runtime = Unpack(id);
-        string marker = Path.Combine(Home, ".rescreened-art");
+        string marker = Path.Combine(Home, ".encore-art");
         if (rom != cachedRom || !File.Exists(marker) || File.ReadAllText(marker) != id ||
             !File.Exists(Path.Combine(Home, "viewport-art.bin")) ||
             !File.Exists(Path.Combine(Home, "lcd-font.bin")) ||
-            !File.Exists(Path.Combine(Home, "desktop-bars.bin"))) {
+            !File.Exists(Path.Combine(Home, "desktop-bars.bin")) ||
+            !File.Exists(Path.Combine(Home, "language-bars.bin")) ||
+            !File.Exists(Path.Combine(Home, "talk_m_eng.ptbr.bb")) ||
+            !File.Exists(Path.Combine(Home, "menus.ptbr.rum")) ||
+            !File.Exists(Path.Combine(Home, "controls-en.rum")) ||
+            !File.Exists(Path.Combine(Home, "controls-fr.rum")) ||
+            !File.Exists(Path.Combine(Home, "controls-de.rum")) ||
+            !File.Exists(Path.Combine(Home, "controls-it.rum")) ||
+            !File.Exists(Path.Combine(Home, "controls-es.rum")) ||
+            !File.Exists(Path.Combine(Home, "controls-ja.rum"))) {
             string target = Path.GetDirectoryName(cachedRom);
             var setup = new ProcessStartInfo {
                 FileName = Path.Combine(runtime, "python", "python.exe"),
@@ -75,10 +84,41 @@ static class RomPicker {
             File.WriteAllText(marker, id);
         }
         File.Copy(Path.Combine(runtime,"game.toml"),Path.Combine(Home,"game.toml"),true);
+        if (setupOnly) return;
         using (var game = Process.Start(new ProcessStartInfo {
             FileName = Path.Combine(runtime, "RushRuntime.exe"), WorkingDirectory = Home,
             Arguments = "game.nds", UseShellExecute = false
         })) game.WaitForExit();
+    }
+
+    static void ImportCd(string album, string ffmpeg) {
+        string rom = Path.Combine(Home, "game.nds");
+        if (!ValidRom(rom)) throw new IOException("Import your own USA revision 0 ROM before importing CD audio.");
+        string id;
+        using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("runtime-id"))
+        using (var reader = new StreamReader(stream)) id = reader.ReadToEnd().Trim();
+        string runtime = Unpack(id);
+        if (album == null) {
+            using (var dialog = new FolderBrowserDialog { Description = "Choose the folder containing your own Sonic Rush album FLAC files" }) {
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+                album = dialog.SelectedPath;
+            }
+        }
+        if (ffmpeg == null) {
+            using (var dialog = new OpenFileDialog { Title = "Choose your local FFmpeg executable", Filter = "FFmpeg (ffmpeg.exe)|ffmpeg.exe" }) {
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+                ffmpeg = dialog.FileName;
+            }
+        }
+        var setup = new ProcessStartInfo { FileName = Path.Combine(runtime, "python", "python.exe"),
+            Arguments = "-I \"prepare_local_hd_pack.py\" \"" + album + "\" \"" + Home.TrimEnd(Path.DirectorySeparatorChar) + "\" --ffmpeg \"" + ffmpeg + "\"",
+            WorkingDirectory = Path.Combine(runtime, "scripts"), CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardOutput = true };
+        using (var worker = Process.Start(setup)) {
+            string report = worker.StandardOutput.ReadToEnd(); worker.WaitForExit();
+            if(worker.ExitCode != 0) throw new IOException("Could not prepare the local album.");
+            MessageBox.Show(report.Length == 0 ? "Local album import completed." : report, Title);
+        }
     }
 
     [STAThread]
@@ -86,9 +126,12 @@ static class RomPicker {
         Application.EnableVisualStyles();
         // Keep one writer for this portable folder and its save.
         try {
-            using (File.Open(Path.Combine(Home,".rescreened.lock"), FileMode.OpenOrCreate,
+            using (File.Open(Path.Combine(Home,".encore.lock"), FileMode.OpenOrCreate,
                              FileAccess.Write,FileShare.None))
-                Play(args.Length == 0 ? null : Path.GetFullPath(args[0]));
+                {
+                    if (args.Length > 0 && args[0] == "--import-cd") ImportCd(args.Length > 1 ? Path.GetFullPath(args[1]) : null, args.Length > 2 ? Path.GetFullPath(args[2]) : null);
+                    else Play(args.Length == 0 ? null : Path.GetFullPath(args[0]), args.Length == 2 && args[1] == "--setup-only");
+                }
             return 0;
         } catch (Exception error) {
             MessageBox.Show(error.Message,Title,MessageBoxButtons.OK,MessageBoxIcon.Error);

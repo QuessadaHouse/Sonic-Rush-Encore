@@ -55,6 +55,9 @@ class StoryAudit {
     }
 
 public:
+    void single(unsigned scene) { catalogue={static_cast<unsigned char>(scene)};nextScript=0; }
+    bool readyFor(unsigned scene) const { return talkTask && id==scene && pageReady; }
+    unsigned currentPage() const { return page; }
     void chooseScript() const {
         // Set the ID before TalkDemo initializes sound, script and message tables.
         if(nextScript<catalogue.size())

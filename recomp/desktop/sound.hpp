@@ -10,12 +10,13 @@ namespace desktop {
 class Audio {
     Microsoft::WRL::ComPtr<IAudioClient> client;
     Microsoft::WRL::ComPtr<IAudioRenderClient> render;
-    static constexpr unsigned rate=32824;
+    const unsigned rate;
+    unsigned scale(unsigned n) const { return (n*rate+16412)/32824; }
     UINT32 capacity=0;
     bool running=false;
     unsigned observations=0,empty=0,dropped=0;
     uint64_t queued=0;
-    double depth=1010;
+    double depth=0;
     std::chrono::steady_clock::time_point lastSubmit{};
     unsigned previousQueue=0;
     unsigned reserve=0,extended=0;
@@ -38,7 +39,7 @@ class Audio {
             std::unique_lock<std::mutex> guard(lock);
             UINT32 padding=0;
             if(!running || FAILED(client->GetCurrentPadding(&padding))) continue;
-            constexpr unsigned quantum=(rate+99)/100;
+            const unsigned quantum=(rate+99)/100;
             if(padding>quantum) continue;
             // Give the mixer a chance to deliver real PCM before the next
             // 10 ms device period. Never hold the producer lock while waiting.
@@ -83,7 +84,7 @@ class Audio {
     }
 public:
     bool available=false;
-    Audio() { available=open(); }
+    explicit Audio(unsigned outputRate=32824):rate(outputRate) { depth=scale(1010); available=open(); }
     void pause() {
         std::lock_guard<std::mutex> guard(lock);
         continuity.reset(rate,recoveryMs);
@@ -93,7 +94,7 @@ public:
             running=false;
             silent=true;
             reserve=0;
-            depth=1010;
+            depth=scale(1010);
         }
     }
     bool push(short (&data)[4096],unsigned frames,bool slow) {
@@ -121,22 +122,25 @@ public:
         else if(reserve) --reserve;
         unsigned input=frames;
         depth+=(double(padding+frames)-depth)/16;
-        if(running && frames>128) {
-            if(padding+frames<(reserve?885u:740u) && depth<1100 && frames+176<=2048 &&
-               padding+frames+176<=capacity) {
-                short tail[48*2];
-                std::copy_n(data+2*(frames-48),96,tail);
-                int used=rush_audio::extend(data,frames+128,frames,176,256);
+        const unsigned extra=scale(128),reserveFrames=scale(176),tailFrames=reserveFrames-extra;
+        if(running && frames>extra && tailFrames<=128) {
+            if(padding+frames<scale(reserve?885u:740u) && depth<scale(1100) &&
+               frames+reserveFrames<=2048 && padding+frames+reserveFrames<=capacity) {
+                short tail[128*2];
+                std::copy_n(data+2*(frames-tailFrames),2*tailFrames,tail);
+                int used=rush_audio::extend(data,frames+extra,frames,reserveFrames,scale(256));
                 if(used>0) {
                     unsigned remain=frames-used;
-                    std::copy_n(tail+2*(48-remain),2*remain,data+2*(frames+128));
-                    frames+=128+remain;
-                    input=frames;
-                    ++extended;
+                    if(remain<=tailFrames) {
+                        std::copy_n(tail+2*(tailFrames-remain),2*remain,data+2*(frames+extra));
+                        frames+=extra+remain;
+                        input=frames;
+                        ++extended;
+                    }
                 }
-            } else if(depth>1400) frames-=9; // Drain startup surplus above 43 ms.
-            else if(depth>(reserve?1120:1030)) frames-=depth>1120?3:1;
-            else if(depth<985) ++frames;
+            } else if(depth>scale(1400)) frames-=scale(9);
+            else if(depth>scale(reserve?1120:1030)) frames-=depth>scale(1120)?scale(3):1;
+            else if(depth<scale(985)) ++frames;
         }
         if(frames+padding>capacity) { dropped+=frames; return true; }
         BYTE* dst=nullptr;

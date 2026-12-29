@@ -1,3 +1,7 @@
+# Sonic Rush Encore additions
+
+Independent fork by Quessada House (Wesley Quessada), based on Sonic Rush Rescreened by laChateauQuay. This is an unofficial free fan project. Original notices follow unchanged.
+
 # Credits and distribution boundaries
 
 Sonic Rush Rescreened is an independent, AI-developed adaptation for single-screen Windows and Android play. The Rescreened contributors offer their original contributions, to the extent they hold rights in them, under the GNU General Public License version 3 or any later version. See [LICENSE](LICENSE). No warranty is offered.

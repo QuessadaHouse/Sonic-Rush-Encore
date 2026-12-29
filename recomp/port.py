@@ -14,6 +14,27 @@ s=s.replace('interactive SDL mode','interactive Android mode').replace(
     'const int rc = nds_run_interactive_frontend(frontend_options);',
     'extern int android_frontend();\n        const int rc = android_frontend();')
 assert 'android_frontend();' in s
+# Respect the six language IDs of the original Nintendo DS cartridge.
+# This is intentionally independent of the host's locale, and defaults to English.
+legacy = 'const unsigned language = g_sonic_pc.game_language ? 5u : 1u;'
+language = """const char* requested = std::getenv("RUSH_GAME_LANGUAGE");
+        static constexpr const char* codes[] = {"ja", "en", "fr", "de", "it", "es"};
+        static constexpr const char* names[] = {"Japanese", "English", "French", "German", "Italian", "Spanish"};
+        unsigned language = 1;
+        bool matched = !requested || !*requested;
+        if (requested) {
+            for (unsigned i = 0; i < 6; ++i) {
+                if (std::strcmp(requested, codes[i]) == 0) {
+                    language = i;
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if (!matched) std::fprintf(stderr, "[firmware] Unrecognized RUSH_GAME_LANGUAGE; using English\\n");"""
+old_log = 'language == 5u ? "Spanish" : "English"'
+assert s.count(legacy) == 1 and s.count(old_log) == 1, "Pinned upstream language handling changed."
+s = "#include <cstdlib>" + chr(10) + "#include <cstring>" + chr(10) + s.replace(legacy, language).replace(old_log, "names[language]")
 main.write_text(s)
 # Bind calls between generated banks and the runtime within the library.
 with (runner/'Rush05Runner.cmake').open('a') as f:

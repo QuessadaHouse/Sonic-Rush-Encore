@@ -16,6 +16,10 @@ BUILD = Path("build/recomp").resolve()
 OUT = BUILD / "rom-picker"
 SCRIPTS = {
     "runtime_art.py": "recomp/runtime_art.py",
+    "encore_assets.py": "recomp/encore_assets.py",
+    "encore-localization.json": "recomp/encore-localization.json",
+    "prepare_local_hd_pack.py": "tools/cd-audio/prepare_local_hd_pack.py",
+    "verified_manifest.json": "tools/cd-audio/verified_manifest.json",
     "viewport_art.py": "recomp/viewport_art.py",
     "desktop/metadata.py": "recomp/desktop/metadata.py",
     "animation.py": "recomp/animation.py",
@@ -32,7 +36,7 @@ NOTICES = [Path("LICENSE"), Path("NOTICE.md"), *sorted(Path("licenses").glob("*.
 
 def scripts(archive, prefix="", windows=False):
     for name, source in SCRIPTS.items():
-        if not windows and name.startswith("desktop/"):
+        if not windows and (name.startswith("desktop/") or name.startswith("encore") or name in {"prepare_local_hd_pack.py", "verified_manifest.json"}):
             continue
         archive.write(source,prefix+name)
     if windows:
@@ -56,7 +60,7 @@ def windows(play):
         archive.writestr("python/python313._pth","python313.zip\n.\n../scripts\n")
         for name in ("game.toml", "SDL3.dll", "SDL3-LICENSE.txt"):
             archive.write(play/name,name)
-        archive.write(play/"SonicRushRescreened.exe","RushRuntime.exe")
+        archive.write(play/"SonicRushEncore.exe","RushRuntime.exe")
         for notice in NOTICES:
             archive.write(notice, notice.as_posix())
         scripts(archive,"scripts/",windows=True)
@@ -64,13 +68,13 @@ def windows(play):
     with payload.open("rb") as stream:
         fingerprint.write_text(hashlib.file_digest(stream,"sha256").hexdigest(),encoding="ascii")
     csc = Path(os.environ["SystemRoot"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    icon = OUT/"rescreened.ico"
+    icon = OUT/"encore.ico"
     write_icon(icon)
     run(csc,"/nologo","/platform:x64","/optimize+","/target:winexe",
         "/r:System.IO.Compression.dll","/r:System.IO.Compression.FileSystem.dll","/r:System.Windows.Forms.dll",
         f"/win32icon:{icon}",
         f"/resource:{payload},payload", f"/resource:{fingerprint},runtime-id",
-        f"/out:{OUT/'SonicRushRescreened.exe'}",Path("recomp/windows/RomPicker.cs").resolve())
+        f"/out:{OUT/'SonicRushEncore.exe'}",Path("recomp/windows/RomPicker.cs").resolve())
 
 
 def android_python(stage, abi, armv7_python):
@@ -147,7 +151,7 @@ def android(abi, config, keystore, test_install=False, armv7_python=None):
     manifest.write_text(xml,encoding="utf-8")
     drawable=stage/"res/drawable-nodpi"
     drawable.mkdir(parents=True,exist_ok=True)
-    (drawable/"rescreened.png").write_bytes(Path("assets/sonic-rush-rescreened-icon.png").read_bytes())
+    (drawable/"rescreened.png").write_bytes(Path("assets/sonic-rush-encore-icon.png").read_bytes())
     resources=stage/"resources.zip"
     run(tools/"aapt2.exe","compile","--dir",stage/"res","-o",resources)
     raw = stage/"raw.apk"
@@ -185,7 +189,7 @@ if __name__=="__main__":
     apk.add_argument("--keystore",required=True,type=Path)
     apk.add_argument("--test-install",action="store_true",help="Use a separate app ID and save directory")
     args=parser.parse_args()
-    OUT.mkdir(exist_ok=True)
+    OUT.mkdir(parents=True,exist_ok=True)
     if args.target=="windows":
         windows(args.runtime)
     else:

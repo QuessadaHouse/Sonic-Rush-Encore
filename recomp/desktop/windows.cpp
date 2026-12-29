@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <memory>
 #include <vector>
@@ -20,6 +21,9 @@
 #include "melonds_compute/ComputeHost.h"
 #include "margins.hpp"
 #include "runner_view.hpp"
+#include "story_audit.hpp"
+#include "savestate.h"
+#include "savestate_slots.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -31,10 +35,36 @@
 #include "modern.hpp"
 #include "options.hpp"
 #include "mouse.hpp"
+#include "special_pad_v3.hpp"
+#include "special_trick_badge.hpp"
+#include "special_retry.hpp"
+#include "retry_menu_sound.hpp"
 
 // The desktop GL host finishes same-frame readback inside gpu3d.cpp.
 void android_finish_scanout() {}
-extern "C" void android_map_script() {}
+static unsigned cutsceneId=0,cutscenePage=0;
+static bool cutsceneSelftest=false,cutsceneTriggered=false;
+static bool cutsceneSession=false;
+static constexpr const char* cutsceneCheckpoint="cutscene-session.checkpoint";
+static const NdsSavestateIdentity cutsceneIdentity{"rush-ptbr-cutscene-session-v1","bc617530bb9b6e4179f2e54d7816c38676812dde"};
+static bool validCutscene(unsigned id) {
+    return (id>=1&&id<=16)||(id>=21&&id<=29)||(id>=40&&id<=47)||(id>=51&&id<=57);
+}
+static bool readCutsceneRequest(unsigned long long& token,unsigned& id) {
+    auto f=fopen("cutscene-request.txt","r");
+    if(!f) return false;
+    const bool ok=fscanf(f,"%llu %u",&token,&id)==2;
+    fclose(f);
+    return ok;
+}
+static StoryAudit cutsceneAudit;
+extern "C" void android_map_script() {
+    if(cutsceneId) {
+        cutsceneAudit.chooseScript();
+        if(!cutsceneTriggered) fprintf(stderr,"[cutscene] script requested: %u\n",cutsceneId);
+        cutsceneTriggered=true;
+    }
+}
 static int probeZone=-1;
 static unsigned sweepEnd=0;
 static bool probeSpecial=false;
@@ -49,6 +79,13 @@ extern "C" void android_story_entry(uint32_t* regs) {
     probeZone=-1;
 }
 int nds_runner_main(int, char**);
+extern "C" bool rush_hd_ost_available();
+extern "C" bool rush_hd_ost_pack_present();
+extern "C" void rush_hd_ost_set_enabled(bool);
+extern "C" bool rush_hd_ost_set_hq_output(bool);
+extern "C" void rush_hd_ost_set_context(bool);
+extern "C" unsigned rush_hd_ost_read_hq(int16_t*,unsigned);
+extern "C" void rush_hd_ost_report();
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -61,8 +98,18 @@ void cycleZoom() {
     zoomChanged=true;
 }
 bool quit=false, paced=false;
+bool restartLanguage=false;
 HWND window;
 desktop::SpecialMouse specialMouse;
+desktop::SpecialPadV2 specialPad;
+desktop::SpecialIntroTap specialIntro;
+int specialStickX=0;unsigned specialDigital=0;bool specialHasGamepad=false;
+static bool specialControlsEnabled() {
+    if(std::getenv("RUSH_SPECIAL_TOUCH_ONLY"))return false;
+    auto* f=fopen("special-controls.cfg","r");if(!f)return true;
+    char value[16]{};const bool touch=fscanf(f,"%15s",value)==1 && !strcmp(value,"touch");fclose(f);return !touch;
+}
+const bool specialPadEnabled=specialControlsEnabled();
 UINT32 specialPointer=0;
 void cancelSpecialContact() {
     specialPointer=0;
@@ -77,7 +124,12 @@ bool entered=false, finished=false;
 
 unsigned replayInput(unsigned frame) {
     int timer=int(sonic_arm9_word(0x022c4580));
-    if(!entered && timer==3 && sonic_arm9_word(0x0236ac60)==0x020907c0) entered=true;
+    if(!entered && timer==3) {
+        const auto player=sonic_arm9_word(0x0236ac60);
+        if(player==0x020907c0 || (sweepEnd && getenv("RUSH_GLIDER_QA") && player>=0x02000000 && player<0x023ff000)) {
+            entered=true;fprintf(stderr,"[glider-qa] stage timer started: player=%08x\n",player);
+        }
+    }
     if(!entered) {
         auto tap=[frame](unsigned start){return frame-start<4;};
         return tap(330)||tap(920)?8:tap(1040)||tap(1160)?1:0;
@@ -181,6 +233,7 @@ unsigned buttons(int stick) {
     constexpr int keyboard[]={'Z','X',VK_BACK,VK_RETURN,VK_RIGHT,VK_LEFT,VK_UP,VK_DOWN,'W','Q','A','S'};
     unsigned result=0;
     for(int i=0;i<12;++i) if(GetAsyncKeyState(keyboard[i])&0x8000) result|=1<<i;
+    specialStickX=0;specialDigital=result;specialHasGamepad=false;
     static auto next=Clock::now();
     static desktop::Controller controller;
     XINPUT_STATE state{};
@@ -191,6 +244,7 @@ unsigned buttons(int stick) {
                 XINPUT_GAMEPAD_DPAD_RIGHT,XINPUT_GAMEPAD_DPAD_LEFT,XINPUT_GAMEPAD_DPAD_UP,XINPUT_GAMEPAD_DPAD_DOWN,
                 XINPUT_GAMEPAD_RIGHT_SHOULDER,XINPUT_GAMEPAD_LEFT_SHOULDER,XINPUT_GAMEPAD_X,XINPUT_GAMEPAD_Y};
             for(int i=0;i<12;++i) if(pad.wButtons&masks[i]) result|=1<<i;
+            specialStickX=pad.sThumbLX;specialDigital=result;specialHasGamepad=true;
             result=controller.directions(result,pad.sThumbLX,pad.sThumbLY,stick);
             if(pad.wButtons&~controller.last&XINPUT_GAMEPAD_LEFT_THUMB) framing=(framing+1)%3;
             if(pad.wButtons&~controller.last&XINPUT_GAMEPAD_RIGHT_THUMB) cycleZoom();
@@ -209,8 +263,8 @@ struct Sound {
     struct Buffer { WAVEHDR header{}; short data[4096]; };
     Buffer queue[4]{};
     int pos=0;
-    Sound() {
-        WAVEFORMATEX fmt{WAVE_FORMAT_PCM,2,32824,32824*4,4,16,0};
+    explicit Sound(unsigned rate=32824) {
+        WAVEFORMATEX fmt{WAVE_FORMAT_PCM,2,rate,rate*4,4,16,0};
         if(waveOutOpen(&device,WAVE_MAPPER,&fmt,0,0,CALLBACK_NULL)!=MMSYSERR_NOERROR) {
             device=nullptr;
             fprintf(stderr,"No Windows audio output\n");
@@ -267,6 +321,10 @@ int android_frontend() {
     desktop::Options options;
     OptionsExit exitPage;
     bool menuProbe=replay.empty() && getenv("RUSH_OPTIONS_TEST")!=nullptr;
+    const bool headlessMenu=menuProbe && getenv("RUSH_MENU_HEADLESS");
+    const bool headlessSweep=sweepEnd && getenv("RUSH_GLIDER_QA");
+    const bool autoMenu=headlessMenu && getenv("RUSH_MENU_AUTO");
+    unsigned menuAge=0,menuDown=0; int lastMenuScene=-1;
     const bool captureSelection=menuProbe && getenv("RUSH_SELECTION_TEST");
     const bool captureStage=menuProbe && getenv("RUSH_STAGE_TEST");
     std::vector<unsigned short> script;
@@ -296,7 +354,7 @@ int android_frontend() {
     wc.lpfnWndProc=messages;
     wc.hInstance=GetModuleHandle(nullptr);
     wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
-    wc.lpszClassName=L"RushRescreened";
+    wc.lpszClassName=L"RushEncore";
     auto icon=[&](int x,int y) {
         return static_cast<HICON>(LoadImageW(wc.hInstance,MAKEINTRESOURCEW(1),IMAGE_ICON,
             GetSystemMetrics(x),GetSystemMetrics(y),LR_SHARED));
@@ -306,7 +364,7 @@ int android_frontend() {
     RegisterClassExW(&wc);
     RECT bounds{0,0,clientWidth,clientHeight};
     AdjustWindowRect(&bounds,WS_OVERLAPPEDWINDOW,FALSE);
-    window=CreateWindowW(wc.lpszClassName,L"Sonic Rush Rescreened",WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+    window=CreateWindowW(wc.lpszClassName,L"Sonic Rush Encore",WS_OVERLAPPEDWINDOW|((cutsceneSelftest||headlessMenu||headlessSweep)?0:WS_VISIBLE),
                          CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,
                          nullptr,nullptr,wc.hInstance,nullptr);
     if(!window) return 1;
@@ -320,14 +378,28 @@ int android_frontend() {
     g_sonic_pc.screen_mode=1;
     nds_gpu3d_set_threaded(true);
     nds_gpu2d_set_threaded(false,3);
+    const bool perfLog=getenv("RUSH_PERF_LOG")!=nullptr;
+    double perfEmu=0,perfCompose=0,perfPresent=0,perfWork=0,perfMax=0;
+    unsigned perfCount=0,perfOverBudget=0;
     bool ordered=false;
     auto view=std::make_unique<SingleScreen>();
     std::vector<uint32_t> pauseFrame;
-    if(!getenv("NDS_3D_RENDERER")) nds_gpu3d_set_renderer_preference(NdsGpu3dRendererPolicy::Soft);
+    if(!getenv("NDS_3D_RENDERER")) nds_gpu3d_set_renderer_preference(NdsGpu3dRendererPolicy::Auto);
     if(!nds_compute_host_start()) return 5;
     struct ComputeScope { ~ComputeScope() { nds_compute_host_stop(); } } compute;
     fprintf(stderr,"polygons=%s\n",nds_compute_host_active()?"compute":"soft");
-    desktop::Audio audio;
+    // Validate the user's local pack once. The ROM cue fingerprint is also checked at playback.
+    options.soundtrackAvailable=rush_hd_ost_pack_present();
+    // Vanilla does not decode/load the external tracks. Validate the pack only when selected.
+    const bool useHQ=options.soundtrackHD&&options.soundtrackAvailable&&rush_hd_ost_available()&&rush_hd_ost_set_hq_output(true);
+    if(options.soundtrackHD&&!useHQ)options.soundtrackAvailable=false;
+    if(!useHQ)rush_hd_ost_set_hq_output(false);
+    rush_hd_ost_set_enabled(useHQ);
+    options.soundtrackHD=options.activeSoundtrackHD=useHQ;
+    const unsigned audioRate=useHQ?44100:32824;
+    fprintf(stderr,"[soundtrack] mode=%s rate=%u local_pack=%d\n",useHQ?"hd-clean":"vanilla",audioRate,int(options.soundtrackAvailable));
+    struct OstReport {bool hq;~OstReport(){if(hq)rush_hd_ost_report();}} ostReport{useHQ};
+    desktop::Audio audio(audioRate);
     std::unique_ptr<Sound> fallback;
     auto metrics=Clock::now(), lastSubmit=metrics;
     std::vector<double> intervals;
@@ -359,7 +431,7 @@ int android_frontend() {
     };
     if(const char* api=getenv("RUSH_GPU"))
         options.backend=!strcmp(api,"vulkan")?2:!strcmp(api,"direct3d12")?1:0;
-    if(!activate(options.backend) && !activate(0)) fprintf(stderr,"presenter=GDI\n");
+    if(!cutsceneSelftest && !headlessSweep && !activate(options.backend) && !activate(0)) fprintf(stderr,"presenter=GDI\n");
     auto change=[&](int delta) {
         using O=desktop::Options;
         switch(options.cursor) {
@@ -370,6 +442,10 @@ int android_frontend() {
             case O::Volume: options.volume=(options.volume+delta+6)%6; break;
             case O::Stick: options.stick=(options.stick+delta+3)%3; break;
             case O::Reticle: options.reticle^=1; break;
+            case O::Language: options.language=(options.language+delta+desktop::LanguageSetting::total)%desktop::LanguageSetting::total; return;
+            case O::Soundtrack:
+                if(!options.soundtrackAvailable) {options.warn("CD AUDIO PACK NOT AVAILABLE");return;}
+                options.soundtrackHD=!options.soundtrackHD;return;
             case O::Mode: {
                 int old=options.mode;
                 options.mode=(old+delta+3)%3;
@@ -410,9 +486,21 @@ int android_frontend() {
     const bool captureIntro=!replay.empty() && !paced && getenv("RUSH_INTRO_CAPTURE");
     const bool captureResults=!replay.empty() && !paced && getenv("RUSH_RESULTS_CAPTURE");
     const bool interactiveMouse=!menuProbe && replay.empty();
+    std::vector<uint32_t> specialBadge;
     bool leaving=false;
     unsigned resultsStart=0;
     auto deadline=Clock::now();
+    bool checkpointReady=false,checkpointAttempted=false,sessionReported=false;
+    unsigned checkpointFrame=0,pendingScene=0;
+    unsigned long long lastRequest=0;
+    unsigned initialRequest=0;
+    if(cutsceneSession) readCutsceneRequest(lastRequest,initialRequest);
+    auto nextRequestPoll=Clock::now();
+    desktop::SpecialRetry retry;
+    desktop::RetryMenuSound retryMenuSound;
+    const bool retryEnabled=interactiveMouse && !cutsceneId && !cutsceneSession &&
+        !menuProbe && !headlessSweep && !autoMenu && replay.empty();
+    if(retryEnabled) retryMenuSound.load("game.nds");
     for(unsigned i=0;!quit;) {
         MSG msg;
         while(PeekMessage(&msg,nullptr,0,0,PM_REMOVE)) {
@@ -420,23 +508,172 @@ int android_frontend() {
             DispatchMessage(&msg);
         }
         if(quit) break;
+        if(cutsceneSession && Clock::now()>=nextRequestPoll) {
+            nextRequestPoll=Clock::now()+std::chrono::milliseconds(75);
+            unsigned long long token=0;
+            unsigned requested=0;
+            if(readCutsceneRequest(token,requested) && token!=lastRequest) {
+                lastRequest=token;
+                if(!requested && cutsceneSelftest) { quit=true; break; }
+                if(validCutscene(requested)) pendingScene=requested;
+            }
+        }
+        if(cutsceneSession && checkpointReady && pendingScene) {
+            std::string error;
+            const auto requested=pendingScene;
+            pendingScene=0;
+            if(nds_savestate_load_core(cutsceneCheckpoint,cutsceneIdentity,&error)) {
+                specialPad.reset();specialIntro.reset();
+                nds_savestate_reset_host_history();
+                cutsceneId=requested;
+                cutsceneTriggered=false;
+                sessionReported=false;
+                cutsceneAudit=StoryAudit{};
+                cutsceneAudit.single(cutsceneId);
+                view=std::make_unique<SingleScreen>();
+                options.visible=false;
+                audio.pause();
+                fallback.reset();
+                i=checkpointFrame;
+                deadline=Clock::now();
+                fprintf(stderr,"[session] switched scene %u\n",cutsceneId);
+            } else {
+                fprintf(stderr,"[session] restore failed: %s\n",error.c_str());
+            }
+        }
+        if(cutsceneSession && cutsceneSelftest && sessionReported) { Sleep(10); continue; }
         RECT rect;
         GetClientRect(window,&rect);
         int w=rect.right,h=rect.bottom;
-        if(!w || !h || (!menuProbe && replay.empty() && (IsIconic(window) || GetForegroundWindow()!=window))) {
+        if(!w || !h || (!menuProbe && !cutsceneSelftest && replay.empty() && !(cutsceneSession && !sessionReported) && (IsIconic(window) || GetForegroundWindow()!=window))) {
+            specialPad.reset();specialIntro.reset();
+            if(useHQ)rush_hd_ost_set_context(false);
+            retryMenuSound.stop();
             audio.pause();
+            if(useHQ)fallback.reset();
             Sleep(20);
             deadline=Clock::now();
             continue;
         }
         if(i==0) fprintf(stderr,"client=%dx%d\n",w,h);
         unsigned keys=menuProbe?script[i]:replay.empty()?buttons(options.stick):replayInput(i);
+        if(headlessSweep && !entered) {
+            keys=0;
+            if(i%30==0) {
+                auto sc=view->current();
+                if(sc==SonicScene::MainMenu || sc==SonicScene::CharacterSelect || sc==SonicScene::ZoneMap || sc==SonicScene::ZoneDialog || sc==SonicScene::ZoneActSelect || sc==SonicScene::StageIntro || sc==SonicScene::StageReady) keys=1;
+                else if(sc==SonicScene::PublisherSplash || sc==SonicScene::OpeningAnimation || sc==SonicScene::TitleScreen || sc==SonicScene::Other)keys=8;
+            }
+        }
+        if(autoMenu) {
+            const auto sc=view->current();if(int(sc)!=lastMenuScene){lastMenuScene=int(sc);menuAge=0;}else ++menuAge;
+            keys=0;
+            if(sc==SonicScene::MainMenu) {
+                if(menuAge>=120 && menuAge%30==0 && menuDown<3){keys=128;++menuDown;}
+                else if(menuDown==3&&menuAge>=240&&menuAge%60==0)keys=1;
+            } else if(sc==SonicScene::PublisherSplash||sc==SonicScene::OpeningAnimation||sc==SonicScene::TitleScreen||sc==SonicScene::Other) {
+                if(i%30==0)keys=8;
+            }
+        }
+        if(cutsceneId && !cutsceneTriggered) {
+            const auto scene=view->current(); keys=0;
+            if(i%30==0) {
+                if(scene==SonicScene::MainMenu || scene==SonicScene::CharacterSelect) keys=1;
+                else if(scene==SonicScene::PublisherSplash || scene==SonicScene::OpeningAnimation || scene==SonicScene::TitleScreen || scene==SonicScene::Other) keys=8;
+            }
+        }
+        if(cutsceneSession && cutsceneTriggered && GetForegroundWindow()!=window) keys=0;
+        if(cutsceneSelftest && cutsceneTriggered) {
+            keys=0;
+            if(cutsceneAudit.readyFor(cutsceneId) && cutsceneAudit.currentPage()<cutscenePage && i%30==0) keys=1;
+        }
+        if(cutsceneId && !cutsceneTriggered && i>3000) { fprintf(stderr,"[cutscene] no map dialogue reached\n"); return 12; }
         if(zoomChanged) {
             options.save(lcdMode,framing,zoom,bossZoom);
             zoomChanged=false;
         }
+        if(retryEnabled && retry.modal) {
+            const unsigned before=retry.selected;
+            const int choice=retry.input(keys);
+            // Do not tick the guest audio engine while the retry modal freezes
+            // it. One native-asset host cue on a real selection/decision edge.
+            // Confirmation wins when both inputs arrive in the same frame.
+            if(!headlessSweep && !menuProbe && !cutsceneSelftest) {
+                const int cue=desktop::RetryMenuSound::eventCue(choice,before,retry.selected);
+                if(cue>=0)retryMenuSound.play(cue==1,options.volume);
+            }
+            if(choice>=0) {
+                auto checkpoint=retry.checkpoint;
+                retry.modal=false;
+                retry.waitRelease=true;
+                cancelSpecialContact();
+                specialPad.reset();specialIntro.reset();
+                nds_set_key_mask(4095);
+                nds_set_touch(128,96,false);
+                if(choice==0) {
+                    std::string error;
+                    if(nds_savestate_restore_session_checkpoint(checkpoint,&error)) {
+                        nds_savestate_reset_host_history();
+                        view=std::make_unique<SingleScreen>();
+                        options.visible=false;
+                        if(useHQ)rush_hd_ost_set_context(false);
+                        audio.pause(); fallback.reset(); deadline=Clock::now();
+                        retry.onRestored();
+                        fprintf(stderr,"[special-retry] restored stage=%u\n",retry.id);
+                    } else {
+                        fprintf(stderr,"[special-retry] restore refused: %s\n",error.c_str());
+                        retry.clear();
+                    }
+                } else {
+                    fprintf(stderr,"[special-retry] declined stage=%u\n",retry.id);
+                    retry.clear();
+                }
+                continue;
+            }
+            const auto* p=retry.render(options.activeLanguage,options.font);
+            if(modern && !modern->draw(p,retry.w,retry.h,w,h,true,lcdMode,false))return 5;
+            if(screen && !screen->draw(p,retry.w,retry.h,w,h,true,lcdMode,false,0))screen.reset();
+            if(!modern&&!screen)present(p,retry.w,retry.h,w,h);
+            audio.pause();fallback.reset();Sleep(16);deadline=Clock::now();
+            continue;
+        }
+        if(retryEnabled && retry.waitRelease) {
+            if(!(keys&4095))retry.waitRelease=false;
+            keys=0;
+        }
         int delta=0;
         keys=options.input(keys,delta);
+        if(options.languageApply) {
+            options.languageApply=false;
+            if(options.language!=options.activeLanguage) {
+                const bool confirmed=menuProbe || MessageBoxW(window,desktop::locale_dialog(options.activeLanguage,false),desktop::locale_text(options.activeLanguage,7),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES;
+                if(confirmed) {
+                    if(desktop::LanguageSetting::write(options.language)) {
+                        fprintf(stderr,"[language] persisted %s; requesting normal restart\n",desktop::LanguageSetting::codes[options.language]);
+                        restartLanguage=!menuProbe;
+                        quit=true;
+                        break;
+                    }
+                    options.warn("CANNOT SAVE SETTINGS");
+                }
+            }
+        }
+        if(options.soundtrackApply) {
+            options.soundtrackApply=false;
+            if(options.soundtrackHD!=options.activeSoundtrackHD) {
+                if(options.soundtrackHD&&(!options.soundtrackAvailable||!rush_hd_ost_available())) {options.warn("CD AUDIO PACK NOT AVAILABLE");options.soundtrackHD=false;options.soundtrackAvailable=false;}
+                else {
+                    const bool confirm=menuProbe || MessageBoxW(window,desktop::soundtrack_dialog(options.activeLanguage),desktop::locale_text(options.activeLanguage,47),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES;
+                    if(confirm) {
+                        if(desktop::SoundtrackSetting::write(options.soundtrackHD)) {
+                            fprintf(stderr,"[soundtrack] persisted %s; requesting normal restart\n",options.soundtrackHD?"hd-clean":"vanilla");
+                            restartLanguage=!menuProbe;quit=true;break;
+                        }
+                        options.warn("CANNOT SAVE SETTINGS");
+                    } else options.soundtrackHD=options.activeSoundtrackHD;
+                }
+            }
+        }
         if(!options.visible || options.sound>=0) pendingOptionSound=options.sound;
         if(delta) {
             change(delta);
@@ -445,15 +682,13 @@ int android_frontend() {
             w=rect.right; h=rect.bottom;
         }
         android_set_reticle(options.reticle!=0);
-        nds_set_key_mask(~keys&4095);
-        if(view->current()==SonicScene::SpecialStageIntro && (keys&1))
-            keys|=(1<<28)|(128<<12)|(96<<20);
+        const auto specialScene=view->current();
+        const bool specialNow=!options.visible && !leaving &&
+            (specialScene==SonicScene::SpecialStageIntro ||
+              (specialScene==SonicScene::SpecialStagePlay && !stage_pause_active()));
         if(interactiveMouse) {
-            const auto scene=view->current();
-            const bool specialNow=!options.visible && !leaving &&
-                (scene==SonicScene::SpecialStageIntro ||
-                 (scene==SonicScene::SpecialStagePlay && !stage_pause_active()));
             if(!specialNow) {
+                specialPad.reset();
                 cancelSpecialContact();
                 if(GetCapture()==window) ReleaseCapture();
             } else {
@@ -461,26 +696,48 @@ int android_frontend() {
                 keys=specialMouse.poll(keys);
             }
         }
+        // A continues the intro once. Poll after manual pointer so it wins;
+        // held A is masked until released, even if the guest enters gameplay.
+        keys=specialIntro.poll(keys,specialPadEnabled&&specialNow&&specialScene==SonicScene::SpecialStageIntro,
+                               interactiveMouse&&specialMouse.holding());
+        if(interactiveMouse&&specialNow&&specialScene==SonicScene::SpecialStagePlay&&specialPadEnabled) {
+            const auto special=desktop::specialView(sonic_arm9_word,(keys&1u)||specialPad.attackPending());
+            keys=specialPad.poll(keys,specialStickX,specialDigital,options.stick,
+                        specialMouse.holding(),special,true,true);
+        }else if(interactiveMouse) specialPad.reset();
+        nds_set_key_mask(~keys&4095);
         keys=view->touch(keys);
         nds_set_touch((keys>>12)&255,(keys>>20)&255,keys&(1<<28));
+        if(useHQ) {
+            const auto scene=view->current();
+            // Include map/transition startup so the exact whitelisted BGM can start at its cue onset.
+            // Unsupported cues cannot replace guest music; explicit pause/focus loss blocks the current cue.
+            const bool stageContext=view->stage()||scene==SonicScene::StageIntro||scene==SonicScene::StageReady||
+                scene==SonicScene::ZoneActSelect||scene==SonicScene::ZoneDialog||scene==SonicScene::ZoneMap||scene==SonicScene::Other||
+                scene==SonicScene::TitleScreen||scene==SonicScene::MainMenu||scene==SonicScene::CharacterSelect;
+            rush_hd_ost_set_context(!options.visible&&!leaving&&stageContext&&!stage_pause_active()&&!cutsceneId);
+        }
+        auto perfStart=perfLog?Clock::now():Clock::time_point{};
         constexpr uint64_t period=2130ull*263;
         auto target=(scheduler_system_timestamp()/period+1)*period;
         while(scheduler_system_timestamp()<target) {
             if(scheduler_cpu_terminal_halted(0)&&scheduler_cpu_terminal_halted(1)) return 2;
             scheduler_run_round();
         }
+        auto perfAfterEmu=perfLog?Clock::now():Clock::time_point{};
         short pcm[4096];
-        int frames=nds_spu_read_output(pcm,2048);
+        int frames=nds_spu_read_output(pcm,2048); // always drain original guest-rate ring
+        if(useHQ)frames=int(rush_hd_ost_read_hq(pcm,2048)); // never submit both rings
         if(menuProbe && options.visible && frames>0) {
             uint32_t hash=2166136261u;
             for(int j=0;j<frames*2;++j) hash=(hash^uint16_t(pcm[j]))*16777619u;
             fprintf(stderr,"options-audio frame=%u cue=%d pcm=%08x\n",i,options.sound,hash);
         }
         rush_hud::gain(pcm,frames*2,options.volume);
-        if(!menuProbe && (replay.empty() || paced)) {
+        if(!menuProbe && !cutsceneSelftest && !(cutsceneSession && !sessionReported) && (replay.empty() || paced)) {
             if(!fallback && !audio.push(pcm,frames,Clock::now()-deadline>std::chrono::milliseconds(13))) {
                 audio.pause();
-                fallback=std::make_unique<Sound>();
+                fallback=std::make_unique<Sound>(audioRate);
                 fprintf(stderr,"audio=waveOut\n");
             }
             if(fallback) fallback->push(pcm,frames);
@@ -519,6 +776,26 @@ int android_frontend() {
             SingleScreen::pauseHints(pauseFrame.data(),width,height,0,framing,lcdMode,options.font);
             pixels=pauseFrame.data();
         }
+        if(cutsceneId) {
+            cutsceneAudit.sample(i,*view,lcd,composite);
+            if(cutsceneSession && !checkpointAttempted && !cutsceneTriggered && scene==SonicScene::CharacterSelect) {
+                checkpointAttempted=true;
+                std::string error;
+                checkpointReady=nds_savestate_save_core(cutsceneCheckpoint,cutsceneIdentity,&error);
+                checkpointFrame=i;
+                fprintf(stderr,"[session] checkpoint %s frame %u%s%s\n",checkpointReady?"ready":"failed",i,checkpointReady?"":": ",error.c_str());
+            }
+            if(cutsceneSession && !sessionReported && cutsceneAudit.readyFor(cutsceneId)) {
+                sessionReported=true;
+                fprintf(stderr,"[session] READY scene %u page %u frame %u\n",cutsceneId,cutsceneAudit.currentPage(),i);
+            }
+            if(cutsceneSelftest && !cutsceneSession && cutsceneAudit.readyFor(cutsceneId) && cutsceneAudit.currentPage()==cutscenePage) {
+                fprintf(stderr,"[cutscene] PASS ready scene %u page %u frame %u\n",cutsceneId,cutsceneAudit.currentPage(),i);
+                if(auto f=fopen("cutscene-frame.raw","wb")) { fwrite(&width,4,1,f);fwrite(&height,4,1,f);fwrite(pixels,4,width*height,f);fclose(f); }
+                break;
+            }
+            if(cutsceneSelftest && !sessionReported && i>4000) { fprintf(stderr,"[cutscene] no ready scene\n");return 13; }
+        }
         if(!menu && !expanded) {
             view->extendLoading(pixels,cardWidth);
             if(view->wideMenuWidth()) {
@@ -538,7 +815,7 @@ int android_frontend() {
             menu=true;
             pixels=exitPage.frame.data(); width=exitPage.width; height=exitPage.height;
         }
-        if(menuProbe && i>=1000 && (captureStage || i%10==0 || (captureSelection && scene==SonicScene::CharacterSelect))) {
+        if(menuProbe && (headlessMenu ? (i%60==0) : i>=1000 && (captureStage || i%10==0 || (captureSelection && scene==SonicScene::CharacterSelect)))) {
             fprintf(stderr,"option frame=%u scene=%d native=%d selected=%d row=%d client=%dx%d api=%d\n",
                 i,int(scene),option,options.selected,options.cursor,w,h,options.backend);
             fprintf(stderr,"display frame=%u mode=%d caption=%d sync=%d triple=%d\n",i,options.mode,
@@ -566,6 +843,59 @@ int android_frontend() {
             specialMouse.setView(specialTouch,scene==SonicScene::SpecialStageIntro,width,height,w,h,menu);
             if(!specialTouch) specialPointer=0;
         }
+        if(interactiveMouse && specialPadEnabled && scene==SonicScene::SpecialStagePlay &&
+           !options.visible && !leaving && !stage_pause_active() && !specialMouse.holding() && !specialPad.pointerActive()) {
+            const auto special=desktop::specialView(sonic_arm9_word);
+            if(special.trick.active)
+                pixels=desktop::trickBadge(pixels,width,height,special.trick,specialBadge,!specialHasGamepad);
+        }
+        if(retryEnabled&&!options.visible&&!leaving) {
+            const auto specialScene=view->guestScene();
+            retry.observe(specialScene,sonic_arm9_word);
+            if(retry.shouldOffer(specialScene,sonic_arm9_word) && pixels && width>=256 && height>=192) {
+                retry.open(pixels,width,height);
+                cancelSpecialContact();specialPad.reset();specialIntro.reset();
+                if(useHQ)rush_hd_ost_set_context(false);
+                audio.pause();fallback.reset();
+                pixels=retry.render(options.activeLanguage,options.font);
+                menu=true;
+            }
+        }
+        if(headlessSweep && !entered && i%120==0 && (scene==SonicScene::ZoneMap || scene==SonicScene::ZoneDialog || scene==SonicScene::ZoneActSelect)) {
+            auto path="map-qa-"+std::to_string(i)+".raw";
+            if(auto f=fopen(path.c_str(),"wb")){fwrite(&width,4,1,f);fwrite(&height,4,1,f);fwrite(pixels,4,width*height,f);fclose(f);}
+        }
+        if(headlessSweep && entered) {
+            static unsigned priorTick=~0u,priorAction=~0u;
+            static bool priorExpanded=false;
+            const auto player=sonic_arm9_word(0x0236ac60);
+            if(player>=0x02000000 && player<0x023ff000) {
+                const auto action=sonic_arm9_word(player+0x68);
+                if((replayTick%60==0 && replayTick!=priorTick) ||
+                   action!=priorAction || expanded!=priorExpanded) {
+                    const auto* native=nds_gpu2d_framebuffer(lcd==1);
+                    const bool exact=width==256 && height==192 && lcd>=0 &&
+                        pixels && native && !std::memcmp(pixels,native,256*192*sizeof(uint32_t));
+                    fprintf(stderr,"[glider-qa] tick=%u x=%d y=%d action=%08x screen=%d expanded=%d native_match=%d %dx%d\n",
+                            replayTick,int32_t(sonic_arm9_word(player+16))>>8,
+                            int32_t(sonic_arm9_word(player+20))>>8,action,lcd,
+                            int(expanded),int(exact),width,height);
+                    auto path="glider-"+std::to_string(i)+".raw";
+                    if(auto f=fopen(path.c_str(),"wb")) {
+                        fwrite(&width,4,1,f);fwrite(&height,4,1,f);
+                        fwrite(pixels,4,width*height,f);fclose(f);
+                    }
+                    path="glider-native-"+std::to_string(i)+".raw";
+                    if(auto f=fopen(path.c_str(),"wb")) {
+                        int nw=256,nh=192;
+                        fwrite(&nw,4,1,f);fwrite(&nh,4,1,f);
+                        fwrite(native,4,nw*nh,f);fclose(f);
+                    }
+                    priorTick=replayTick;priorAction=action;priorExpanded=expanded;
+                }
+            }
+        }
+        auto perfBeforePresent=perfLog?Clock::now():Clock::time_point{};
         bool probe=!paced && expanded && replayTick==120;
         if(modern && !modern->draw(pixels,width,height,w,h,menu,lcdMode,probe)) {
             fprintf(stderr,"GPU draw failed: %s\\n",SDL_GetError());
@@ -579,7 +909,21 @@ int android_frontend() {
             fprintf(stderr,"D3D11 failed, using GDI\n");
             screen.reset();
         }
-        if(!modern && !screen) present(pixels,width,height,w,h);
+        if(!cutsceneSelftest && !headlessSweep && !modern && !screen) present(pixels,width,height,w,h);
+        if(perfLog) {
+            const auto t=Clock::now();
+            auto ms=[](auto a, auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
+            perfEmu+=ms(perfStart,perfAfterEmu);
+            perfCompose+=ms(perfAfterEmu,perfBeforePresent);
+            perfPresent+=ms(perfBeforePresent,t);
+            const double work=ms(perfStart,t);
+            perfWork+=work;perfMax=std::max(perfMax,work);
+            ++perfCount;perfOverBudget+=work>16.74;
+            if(perfCount==120){
+                fprintf(stderr,"[perf] frame=%u scene=%d frames=%u emulation_ms=%.3f audio_composition_ms=%.3f present_ms=%.3f work_ms=%.3f max_ms=%.3f over16_74=%u\n",i,int(scene),perfCount,perfEmu/perfCount,perfCompose/perfCount,perfPresent/perfCount,perfWork/perfCount,perfMax,perfOverBudget);
+                perfEmu=perfCompose=perfPresent=perfWork=perfMax=0;perfCount=perfOverBudget=0;
+            }
+        }
         if(captureIntro && i==1610) break;
         if(i%120==0) fprintf(stderr,"desktop frame=%u scene=%d viewport=%dx%d\n",i,int(scene),size.width,size.height);
         if(!replay.empty()) {
@@ -642,7 +986,7 @@ int android_frontend() {
             late+=Clock::now()>deadline+std::chrono::milliseconds(17);
         }
         ++i;
-        if(menuProbe) continue;
+        if(menuProbe || cutsceneSelftest || (cutsceneSession && !sessionReported)) continue;
         deadline+=std::chrono::nanoseconds(16666667);
         if(Clock::now()>deadline+std::chrono::milliseconds(50)) deadline=Clock::now();
         // Arm a relative high-resolution timer against the absolute guest clock.
@@ -674,6 +1018,27 @@ int main(int argc,char** argv) {
         argv+=2;
         argc-=2;
     }
+    if(argc==3 && (!strcmp(argv[1],"--cutscene") || !strcmp(argv[1],"--cutscene-test") || !strcmp(argv[1],"--cutscene-session") || !strcmp(argv[1],"--cutscene-session-test"))) {
+        char* end=nullptr; const unsigned long n=strtoul(argv[2],&end,10);
+        if(!end || *end || !((n>=1&&n<=16)||(n>=21&&n<=29)||(n>=40&&n<=47)||(n>=51&&n<=57))) return 14;
+        cutsceneId=static_cast<unsigned>(n); cutsceneAudit.single(cutsceneId);
+        cutsceneSession=!strcmp(argv[1],"--cutscene-session") || !strcmp(argv[1],"--cutscene-session-test");
+        cutsceneSelftest=!strcmp(argv[1],"--cutscene-test") || !strcmp(argv[1],"--cutscene-session-test");
+        if(cutsceneSelftest) {
+            if(const char* requested=getenv("RUSH_CUTSCENE_PAGE")) {
+                char* last=nullptr;const auto value=strtoul(requested,&last,10);
+                if(!last || *last || value>254) return 14;
+                cutscenePage=static_cast<unsigned>(value);
+            }
+        }
+        // QA never reads or writes the normal cartridge save.
+        argc=1;
+    }
+    const int selectedLanguage=desktop::LanguageSetting::read();
+    const bool portuguese=selectedLanguage==desktop::LanguageSetting::total-1;
+    _putenv_s("RUSH_GAME_LANGUAGE",portuguese?"en":desktop::LanguageSetting::codes[selectedLanguage]);
+    // The local bank is supplied by the owner. No overlay in original languages.
+    _putenv_s("RUSH_PTBR_ARCHIVE",portuguese?"talk_m_eng.ptbr.bb":"");
     paced=getenv("RUSH_PACED")!=nullptr;
     freopen("desktop.log","w",stderr);
     setvbuf(stderr,nullptr,_IONBF,0);
@@ -682,9 +1047,8 @@ int main(int argc,char** argv) {
     _putenv_s("NDS_GPU2D_THREADED","0");
     if(argc==5 && std::string(argv[2])=="--check-assemblies") {
         const std::string stage=argv[4];
-        if(stage=="z21") probeZone=1;
-        else if(stage=="z51") probeZone=4;
-        else if(stage=="z52") probeZone=0x104;
+        if(stage.size()==3 && stage[0]=='z' && stage[1]>='1' && stage[1]<='7' && (stage[2]=='1' || stage[2]=='2'))
+            probeZone=(stage[1]-'1') | ((stage[2]-'1')<<8);
         else return 4;
         auto f=fopen("probe.once","r");
         if(!f) return 4;
@@ -714,13 +1078,86 @@ int main(int argc,char** argv) {
         fclose(f);
         if(!valid) return 4;
     }
+    if(argc==2 && !strcmp(argv[1],"--soundtrack-device-test")) {
+        SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX|SEM_NOOPENFILEERRORBOX);
+        const HRESULT co=CoInitializeEx(nullptr,COINIT_MULTITHREADED);bool nativeOkay=false,hqOkay=false;
+        {desktop::Audio native(32824);nativeOkay=native.available;}
+        {desktop::Audio hq(44100);hqOkay=hq.available;}
+        if(SUCCEEDED(co))CoUninitialize();
+        fprintf(stderr,"[soundtrack-device] native=%d hq=%d (silent endpoint-open test)\n",nativeOkay,hqOkay);
+        return nativeOkay&&hqOkay?0:45;
+    }
+    if(argc==2 && !strcmp(argv[1],"--soundtrack-menu-test")) {
+        SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX|SEM_NOOPENFILEERRORBOX);
+        desktop::Options opt;if(!opt.assets()||opt.soundtrackBars.size()!=4u*opt.barSize)return 46;
+        opt.visible=opt.selected=true;opt.cursor=desktop::Options::Soundtrack;int delta=0;
+        opt.input(16,delta);if(delta!=1)return 47;delta=0;opt.input(0,delta);opt.input(1,delta);
+        if(!opt.soundtrackApply||delta)return 48;
+        bool available=rush_hd_ost_available();
+        bool expected=getenv("RUSH_HD_PACK_EXPECTED")!=nullptr;if(available!=expected)return 49;
+        if(!desktop::SoundtrackSetting::write(expected)||desktop::SoundtrackSetting::read()!=expected)return 50;
+        if(!desktop::SoundtrackSetting::write(false)||desktop::SoundtrackSetting::read())return 51;
+        fprintf(stderr,"[soundtrack-menu] PASS available=%d\n",available);return 0;
+    }
+    const bool languageSmoke=argc==2 && !strcmp(argv[1],"--language-smoke");
+    const bool languageMenuTest=argc==2 && !strcmp(argv[1],"--language-menu-test");
+    if(languageMenuTest) {
+        desktop::Options opt;
+        if(!opt.assets()) return 15;
+        if(getenv("RUSH_MENU_DUMP")) {
+            auto dump=[](const char* name,const std::vector<uint32_t>& data){
+                auto f=fopen(name,"wb");if(!f)return false;
+                bool ok=fwrite(data.data(),4,data.size(),f)==data.size();return fclose(f)==0&&ok;
+            };
+            if(!dump("qa-android-bars.raw",opt.android)||!dump("qa-desktop-bars.raw",opt.desktop)||!dump("qa-language-bars.raw",opt.languageBars))return 19;
+            auto f=fopen("qa-tags.raw","wb");if(!f)return 20;
+            for(auto& item:opt.tagMasks){
+                const uint32_t len=(uint32_t)item.first.size(),w=(uint32_t)item.second.w,h=(uint32_t)item.second.h;
+                fwrite(&len,4,1,f);fwrite(item.first.data(),1,len,f);fwrite(&w,4,1,f);fwrite(&h,4,1,f);
+                fwrite(item.second.p.data(),1,item.second.p.size(),f);
+            }
+            fclose(f);
+        }
+        opt.visible=true;opt.selected=true;opt.cursor=desktop::Options::Language;
+        for(int i=0;i<desktop::LanguageSetting::total;i++) {
+            int delta=0; opt.input(16,delta); opt.input(0,delta);
+            if(delta!=1) return 16;
+            opt.language=(opt.language+delta)%desktop::LanguageSetting::total;
+            if(!desktop::LanguageSetting::write(opt.language)||desktop::LanguageSetting::read()!=opt.language) return 17;
+        }
+        int delta=0;opt.input(1,delta);if(!opt.languageApply||delta) return 18;
+        fprintf(stderr,"[language] menu input and persistence test PASS\n");return 0;
+    }
+    // Runtime control mode is chosen once per process. Native touch-only
+    // mode retains the original SSD deadlines; controller mode permits +30%.
+    _putenv_s("RUSH_QTE_ASSIST",specialPadEnabled?"1":"");
     android_set_viewport_art(true);
     std::vector<std::string> args={"rush","--interactive","--rom",argc>1?argv[1]:"game.nds",
         "--freebios","--generated-firmware","--boot","direct","--config","game.toml",
         "--save-path",sweepEnd?"qa.sav":"rush.sav","--runtime-settings-path","settings.toml","--savestate-dir","states",
         "--no-coverage-manifest","--network","off","--diagnostics","off"};
+    if(languageSmoke) {
+        _putenv_s("NDS_3D_RENDERER","soft");
+        args={"rush","bios","3000000","--rom","game.nds","--freebios","--generated-firmware","--boot","direct","--config","game.toml","--no-save","--runtime-settings-path","settings.toml","--no-coverage-manifest","--network","off","--diagnostics","off"};
+    }
+    if(cutsceneId) {
+        for(auto& arg:args) if(arg=="rush.sav")arg="cutscene-qa.sav";
+        // This session uses only the isolated cutscene-qa.sav.
+    }
     std::vector<char*> params;
     for(auto& arg:args) params.push_back(arg.data());
     params.push_back(nullptr);
-    return nds_runner_main(int(args.size()),params.data());
+    int rc=nds_runner_main(int(args.size()),params.data());
+    if(!rc && restartLanguage) {
+        wchar_t executable[32768]{};
+        DWORD n=GetModuleFileNameW(nullptr,executable,32768);
+        if(!n || n>=32768) return 1;
+        STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
+        if(!CreateProcessW(executable,nullptr,nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi)) {
+            MessageBoxW(nullptr,desktop::locale_dialog(selectedLanguage,true),desktop::locale_text(selectedLanguage,7),MB_OK|MB_ICONINFORMATION);
+            return 1;
+        }
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    }
+    return rc;
 }

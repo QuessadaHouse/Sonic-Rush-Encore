@@ -25,13 +25,13 @@ def members(archive):
 
 def check_scripts(archive, prefix="", windows=False):
     for name, source in SCRIPTS.items():
-        if windows or not name.startswith("desktop/"):
+        if windows or not (name.startswith("desktop/") or name.startswith("encore") or name in {"prepare_local_hd_pack.py", "verified_manifest.json"}):
             require(archive.read(prefix + name) == Path(source).read_bytes(),
                     f"Unexpected script contents: {name}")
 
 
 def windows():
-    binary = OUT / "SonicRushRescreened.exe"
+    binary = OUT / "SonicRushEncore.exe"
     payload = (OUT / "windows-runtime.zip").read_bytes()
     require(binary.read_bytes().count(payload) == 1, "Wrong embedded Windows payload")
     lock = json.loads(Path("recomp/windows/downloads.json").read_text())

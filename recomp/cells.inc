@@ -1,5 +1,8 @@
 #include "scenery.hpp"
 #include "object_registry.hpp"
+#include "context_camera.hpp"
+// Native-visible candidate cells only; never draw or spawn from this list.
+static std::vector<rush_context::Cue> contextCells;
 // Shadow the USA sprite builders before they clip cells to the LCD. This
 // callback never runs a guest allocator or changes emulated registers.
 struct StageCell {
@@ -15,10 +18,26 @@ struct StageCell {
     uint32_t enemyEntry=0;
     uint32_t cannon=0;
     uint32_t crane=0;
+    uint32_t screenCloud=0; // exact Altitude Limit screen-space cloud child
     int promptDistance=-1;
     uint16_t oam[16]{}; // one entry and the four coefficients of affine group 0
 };
 static std::vector<StageCell> pending_cells;
+// Separate native-only evidence channel. Never enters a drawing cache.
+struct GliderPillarCell {
+    int x,y,w,h,engine;
+    uint16_t a,b,c;
+    uint32_t entry;
+};
+static std::vector<GliderPillarCell> gliderPillarCells;
+static bool glider_pillar_entry(unsigned act,uint32_t entry,uint32_t map) {
+    if(act>=2 || map<0x02000000 || map>0x023ffffc || entry<map || entry>0x023ffffc) return false;
+    static constexpr uint32_t offsets[2][10]={
+        {12668,12672,12676,12888,12892,12896,12900,13160,13164,13168},
+        {11940,12420,12424,12428,12432,12932,12936,12940,12944,13408}};
+    const auto& values=offsets[act];
+    return std::find(std::begin(values),std::end(values),entry-map)!=std::end(values);
+}
 // The guest queues animators by OAM order, independent of task creation
 // order. Preserve the submission order of ties and leave managed cells alone.
 static void order_projected_cells(std::vector<StageCell>& cells) {
@@ -405,6 +424,20 @@ static void collect_cell(unsigned pc,const uint32_t* r) {
         if(task>=0x02000000 && task<=0x023fffe0 && u32(task+12)==0x0230d5b8 &&
            u32(task+16)+0x94==anim) return;
     }
+    // USA DecCloudSpawner 0x023233cc constructs sixteen 0x02320944
+    // children with fixed LCD-space Y, 64-pixel X spacing and 512-pixel
+    // wrap. Their state 0x023208b0 switches the active LCD animator.
+    // Keep every cell for a screen-space render, not just world margins.
+    uint32_t screenCloud=0;
+    if(cell_read<uint8_t>(0x022c457c)==5) {
+        const auto task=u32(0x022b4574);
+        if(task>=0x02000000 && task<=0x023fffe0 && u32(task+12)==0x0206bef4) {
+            const auto work=u32(task+16);
+            if(work>=0x02000000 && work<=0x023ffec0 &&
+               u32(work+0x68)==0x023208b0 && (anim==work+0x94 || anim==work+0xdc))
+                screenCloud=work;
+        }
+    }
     auto decoration=trackPlacements && pc==0x02032e68 ? authored_decoration(anim) : DecorationAnchor{};
     if(trackPlacements && pc==0x020329e8) {
         // The grip switches to affine drawing on attachment. Keep the
@@ -472,6 +505,49 @@ static void collect_cell(unsigned pc,const uint32_t* r) {
             }
         }
     }
+    // Independent read-only identity: do not rely on the margins catalogue
+    // (Rock is guest-only, and complete native cells normally skip the cache).
+    unsigned contextType=0;
+    if(trackPlacements && contextCells.size()<512) {
+        const auto task=u32(0x022b4574);
+        const auto work=task>=0x02000000 && task<=0x023fffe0?u32(task+16):0;
+        const auto objects=u32(0x0236aa9c);
+        if(work>=0x02000000 && work<=0x023ffe08 &&
+           (anim==work+0x94 || anim==work+0xdc) && objects>=0x02000000 && objects<=0x023ffff4) {
+            const auto entry=u32(work+0x1e0);
+            if(entry>=objects+4 && entry<=0x023ffff4 && entry-objects<0x100000 &&
+               cell_read<uint8_t>(entry)==255) {
+                const auto id=u16(entry+2);
+                if(id==0x95 || (id==0x93 && cell_read<uint8_t>(0x022c457c)==6) || ((id==0x92 || id==0x15) && cell_read<uint8_t>(0x022c457c)==2)) contextType=id;
+            }
+        }
+    }
+    // Cannon_Draw's exact native task/destroy/draw identity above covers
+    // three animator pairs (main pivot, affine barrel, auxiliary cells).
+    // Recognize their cue using that already-authenticated event key;
+    // do not accept map-preview graphics or arbitrary task children.
+    if(trackPlacements && cannon && contextCells.size()<512) {
+        const auto objects=u32(0x0236aa9c);
+        if(objects>=0x02000000 && objects<=0x023ffff4 &&
+           cannon>=objects+4 && cannon<=0x023ffff4 && cannon-objects<0x100000 &&
+           cell_read<uint8_t>(cannon)==255 && u16(cannon+2)==0x95)
+            contextType=0x95;
+    }
+    // The flight column's native task can shift with the depth camera, so
+    // authored_static_decoration's fixed-position rules correctly reject it.
+    // Independently authenticate the active task and exact map entry before
+    // ordinary cell culling. Do not tag it as a managed/reprojected object.
+    uint32_t gliderPillarEntry=0;
+    if(trackPlacements && cell_read<uint8_t>(0x022c457c)==5 && gliderPillarCells.size()<64) {
+        const auto task=u32(0x022b4574);
+        const auto work=task>=0x02000000 && task<=0x023fffe0?u32(task+16):0;
+        if(work>=0x02000000 && work<=0x023ffe60 && u32(task+12)==0x023265d8 &&
+           (anim==work+0x94 || anim==work+0xdc) && u32(0x023645d0+0x95*4)==0x023236c0) {
+            const auto entry=u32(work+0x184),map=u32(0x0236aaa4);
+            if(glider_pillar_entry(cell_read<uint8_t>(0x022c457d),entry,map) && u16(entry+2)==0x95)
+                gliderPillarEntry=entry;
+        }
+    }
     unsigned decorationFrameCells=0;
     auto emit=[&](int x,int y,unsigned a,unsigned b,unsigned c,unsigned matrix=0) {
         static constexpr int widths[]={8,16,32,64,16,32,32,64,8,8,16,32};
@@ -479,13 +555,21 @@ static void collect_cell(unsigned pc,const uint32_t* r) {
         int shape=((a>>14)&3)*4+((b>>14)&3);
         if(shape>=12 || (!priority && (c>>12)==1 && !swingPrompt)) return;
         int scale=(a&768)==768?2:1,w=widths[shape]*scale,h=heights[shape]*scale;
+        if(gliderPillarEntry && gliderPillarCells.size()<64 && x<256 && y<192 && x+w>0 && y+h>0)
+            gliderPillarCells.push_back({x,y,w,h,int(engine),uint16_t((a&0xff00)|(y&255)),
+                uint16_t((b&(matrix?0xc000:0xfe00))|(x&511)),uint16_t(c|(priority<<10)),gliderPillarEntry});
+        if(contextType && contextCells.size()<512 && x<256 && y<192 && x+w>0 && y+h>0)
+            contextCells.push_back({int(engine),x,y,w,h,uint16_t(contextType),
+                                    uint16_t(a),uint16_t(b),uint16_t(c|(priority<<10))});
         if(handProxy && (y>=192 || y+h<=0)) return;
-        if(!swingPrompt && !cannon && !decoration.entry && !enemyEntry && x>=0 && x+w<=256 && y>=0 && y+h<=192) return;
+        if(!screenCloud && !swingPrompt && !cannon && !decoration.entry && !enemyEntry &&
+           x>=0 && x+w<=256 && y>=0 && y+h<=192) return;
         if(x < -1024 || x>1024 || y < -768 || y>768) return;
         StageCell cell{x,y,w,h,int(engine),decoration.entry,x+decoration.x,y+decoration.y,decorationFrameCells,decoration.boxIcon,decoration.drawOffsetY};
         cell.enemyEntry=enemyEntry;
         cell.cannon=cannon;
         cell.crane=crane;
+        cell.screenCloud=screenCloud;
         if(swingPrompt) {
             const int origin=matrix?y+h/2:int16_t(u32(sp+20));
             cell.promptDistance=std::abs(origin-96);

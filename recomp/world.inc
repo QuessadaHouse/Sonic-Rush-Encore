@@ -27,7 +27,14 @@ static objects::Task readPlacementTask(objects::Family family,uint32_t address) 
 }
 #include "pause.hpp"
 #include "viewport.hpp"
+#include "mirage_backdrop.hpp"
 static StageFraming framing;
+static rush_context::Camera contextCamera;
+static rush_context::CartCamera cartCamera;
+static rush_context::CartCamera altitudeCarrierCamera;
+static rush_context::CartCamera waterJetCamera;
+static rush_context::CartCamera leafRopeCamera;
+    static rush_context::RideCamera deadLineRideCamera;
 
 // Hold resolved colors rather than tile and palette references. The guest
 // is free to reuse OBJ memory as soon as it unloads a decoration.
@@ -162,7 +169,7 @@ static const ViewportArt& viewportArt() {
 }
 
 struct WorldFrame {
-    int width=0,height=0,main=0;
+    int width=0,height=0,main=0,manualZoomRows=0;
     int worldLeft=0,worldTop=0;
     uint16_t worldExtent[2]{};
     bool pauseHud=false, pauseSprites=false;
@@ -230,6 +237,10 @@ struct WorldFrame {
     std::vector<const ViewportPlacement*> submergedObjects, wheelFallbacks;
     objects::SpritePass spritePass;
     bool gliderBank=false;
+    int flightPillarEdge=-1;
+    std::vector<uint32_t> flightSky;
+    inline static int rememberedPillarEdge=256, rememberedPillarStage=-1;
+    inline static unsigned rememberedPillarClock=0;
     int waterRow=INT_MAX;
     bool drawSurface=false;
     CachedDecorationCell surfaceStrip{0,0,0,0,64,8,0,{}};
@@ -238,6 +249,11 @@ struct WorldFrame {
     inline static std::vector<StageCell> previousCells;
     inline static std::vector<StageCell> unfinishedParts;
     inline static std::vector<StageCell> pausedCells;
+    // DecCloudSpawner is a fixed-LCD ornament rather than a world actor.
+    // Store only its last submitted batch, for an exact frozen scanout.
+    inline static std::vector<StageCell> frozenCloudCells;
+    inline static unsigned frozenCloudClock=0;
+    inline static int frozenCloudStage=-1;
     inline static uint32_t previousEventMap=0;
     // Temporary baseline for A/B replays with objects-legacy.on.
     struct PlatformPose { uint32_t address; int y; bool live,hidden; };
@@ -352,8 +368,8 @@ struct WorldFrame {
     bool projected3D=false, cartRide=false;
     uint8_t engineByRow[2][192]{};
     uint8_t mask[2][192][256]{};
-    uint32_t pixels[WorldViewport::maxWidth*WorldViewport::maxHeight]{};
-    uint8_t layers[WorldViewport::maxWidth*WorldViewport::maxHeight]{}; // priority in high bits, BLDCNT target below
+    uint32_t pixels[WorldViewport::maxWidth*WorldViewport::maxContextHeight]{};
+    uint8_t layers[WorldViewport::maxWidth*WorldViewport::maxContextHeight]{}; // priority in high bits, BLDCNT target below
 
     template<class T> static bool read(uint32_t address,T& value) {
         return address>=0x02000000 && address<=0x02400000-sizeof(T) &&
@@ -396,11 +412,16 @@ struct WorldFrame {
     void begin(const LineJob& job,int requested) {
         prepareBossDemo(job);
         margins::active=false;
+        margins::gliderLandingNearClip=false;
         margins::Timer timer{margins::scene};
         width=0;
+        flightPillarEdge=-1;
+        flightSky.clear();
         struct Reset {
             ~Reset() {
                 pending_cells.clear();
+                contextCells.clear();
+                gliderPillarCells.clear();
                 if(!unfinishedParts.empty()) pending_cells.swap(unfinishedParts);
                 submittedDecorations.clear();
                 spriteOrigin[0]=spriteOrigin[1]={};
@@ -415,17 +436,30 @@ struct WorldFrame {
         uint8_t zone,act;
         margins::returningVine=false;
         const auto viewport=WorldViewport::decode(requested);
-        if(!viewport.width) {
+        manualZoomRows=viewport.height;
+        auto releaseViewport=[&] {
             frozenSubmission=false;
+            frozenCloudCells.clear();
+            frozenCloudStage=-1;
+            rememberedPillarStage=-1;
             pauseScanouts=0;
             previousCells.clear();
             heldGripEntry=heldRopeEntry=0;
             objectRegistry.reset();
             framing.reset();
+            contextCamera.reset();
+            cartCamera.reset();
+            altitudeCarrierCamera.reset();
+            leafRopeCamera.reset();
+            waterJetCamera.reset();
+        deadLineRideCamera.reset();
             decorationCells.clear();
             craneTips.clear();
             cannonExit.clear();
             trackPlacements=false;
+        };
+        if(!viewport.width) {
+            releaseViewport();
             return;
         }
         if(!read(0x022c457c,zone) || !read(0x022c457d,act) || act>=2 ||
@@ -434,6 +468,17 @@ struct WorldFrame {
            !read(0x022c4eec,shake) || !read(camera+4,pos[0]) || !read(camera+0x68,pos[1])) return;
         const Unit& u=job.unit[0];
         if(!job.vram[0]) return;
+        // Keep one continuous widescreen camera across the three USA flight
+        // callbacks. Actual submitted polygons and OAM are still composed;
+        // never reset the world viewport just because this course is 3D.
+        uint32_t gliderAction=0;
+        const bool gliderFlight=zone==5 && read(player+0x68,gliderAction) &&
+            (gliderAction==0x0234ee38 || gliderAction==0x0234eccc || gliderAction==0x0234ec78);
+        static const bool legacyWide=[] {
+            const auto* value=std::getenv("RUSH_WIDE_GLIDER");
+            return value && std::strcmp(value,"1")==0;
+        }();
+        const bool gliderAdapt=gliderFlight && !legacyWide;
         if(bg_kind(u,1)!=BgKind::Text || bg_kind(u,2)!=BgKind::Extended) return;
         for(int p=0;p<2;p++)
             if(!read(maps[p+1],dims[p]) || !dims[p][0] || dims[p][0]>1024 ||
@@ -510,7 +555,7 @@ struct WorldFrame {
         }
         platforms.clear();
         managedPlacements.clear();
-        if(traceFile() || colorFile() || sweepFile()) traceOwners.assign(width*height,0);
+
         viewportStage=stage;
         ++decorationFrame;
         pauseHud=stage_pause_active();
@@ -558,7 +603,19 @@ struct WorldFrame {
                  cell_read<uint32_t>(owner+0x68)==0x02319c34;
         const int cameraX=cartRide && projected3D ? pose.camera[0] : nativeLeft;
         const int cameraY=cartRide && projected3D ? pose.camera[1] : nativeTop;
-        framing.ride(swinging || cartRide,cameraX-(width-256)/2,cameraY-(height-192)/2,left,top);
+        // Frontal B5 course: its native pillar starts at LCD x=0 and
+        // steering moves the projection from x=24 to x=235. Centering
+        // the rider moves the entire aperture and exposes its closed side.
+        // Preserve the right-input composition, with just enough left
+        // margin for the submitted glider wings (leftward tilted silhouette extends 122 px) at x=24.
+        // Use the actual projected position and retain the native camera.
+        const bool frontalGlider=gliderAdapt && projected3D && gliderAction==0x0234ec78 &&
+                                 framing.mode==StageFraming::Adaptive;
+        const int gliderInset=frontalGlider
+            ? std::clamp(std::max(width/2-235,128-pose.screen[0]),0,std::max(0,width-256)):0;
+        framing.ride(swinging || cartRide || frontalGlider,
+                     frontalGlider?nativeLeft-gliderInset:cameraX-(width-256)/2,
+                     frontalGlider?top:cameraY-(height-192)/2,left,top);
         left=std::clamp(left,0,std::max(0,extent[0]-width));
         top=std::clamp(top,0,std::max(0,extent[1]-height));
         // USA Player_Action_ReachGoal stores the goal task on the player.
@@ -570,6 +627,436 @@ struct WorldFrame {
         const int goalY=ring?cell_read<int32_t>(owner+0x14)>>8:0;
         framing.track(clock,width,height,reveal<20 || cleared || pauseHud || framing.rideWeight,left,top);
         framing.finish(cleared,ring,goalX,goalY,width,height,left,top);
+        // The regular view remains byte-for-byte unchanged outside an actual
+        // gameplay cue. Reframe only from native-submitted, matched OAM or an
+        // active, ROM-backed player transport owner; never invent objects.
+        const bool contextual=framing.mode==StageFraming::Adaptive && zone<7 && stageObjectMap &&
+                              reveal>=20 && !cleared && !fadeBlack && !flightWhite &&
+                              extent[0]>=256 && extent[1]>=192;
+        // On the moving Mirage table the main LCD is 3D, so no submitted
+        // sprite origin exists for engine 0. Its native projected pose is
+        // already used for the live deck and player composition.
+        const bool cartContext=WorldViewport::maxContextHeight>WorldViewport::maxHeight &&
+            zone==2 && cartRide && projected3D && stageObjectMap && entry>=stageObjectMap+4 &&
+            entry-stageObjectMap<0x100000 && cell_read<uint16_t>(entry+2)==0x8b;
+        const int cartCenter=cartContext?cell_read<int32_t>(owner+0x10)>>8:playerX;
+        bool cartCue=false;
+        rush_context::Selection selection;
+        if(contextual && !frozenSubmission) {
+            using namespace rush_context;
+            const Rect world{0,0,extent[0],extent[1]};
+            Rect lcd[2];
+            bool origins=(spriteOrigin[0].valid || cartContext) && spriteOrigin[1].valid;
+            for(int e=0;e<2;++e)
+                lcd[e]={spriteOrigin[e].x,spriteOrigin[e].y,spriteOrigin[e].x+256,spriteOrigin[e].y+192};
+            if(cartContext) lcd[0]={nativeLeft,nativeTop,nativeLeft+256,nativeTop+192};
+            // Use a submitted player position and the actual LCD rectangles,
+            // not physical top/bottom numbering or a fixed stacked-screen gap.
+            const bool a=lcd[0].contains(playerX,playerY), b=lcd[1].contains(playerX,playerY);
+            if(origins && (a || b)) {
+                const int playerEngine=a && !b?0:b && !a?1:
+                    (std::abs(playerY-lcd[0].t-96)<=std::abs(playerY-lcd[1].t-96)?0:1);
+                const int other=1-playerEngine;
+                const Rect nativeOther=clip(lcd[other],world);
+                const Rect playerBox=clip({playerX-40,playerY-40,playerX+41,playerY+41},world);
+                selection.needed=playerBox;
+                const Rect current{left,top,left+width,top+height};
+                // Prioritize danger ahead of optional cues. OAM is matched by
+                // position, shape, draw mode, tile, palette and priority;
+                // affine matrix slots are remapped by the native allocator.
+                // The cue list is cleared each scanout; matching native OAM
+                // prevents most retired/clipped submissions from triggering.
+                for(int pass=0;pass<2;++pass) for(const auto& cue:contextCells) {
+                    const bool cartHazard=cartContext && (cue.type==0x92 || cue.type==0x15);
+                    if((cue.type!=0x95 && !cartHazard) || cue.engine!=other || !job.oam[other] ||
+                       (danger(cue.type)!=(pass==0)))continue;
+                    bool matched=false;
+                    for(int n=0;n<128;++n) {
+                        auto* obj=job.oam[other]+n*8;
+                        const auto oa=view16(obj,0),ob=view16(obj,2),oc=view16(obj,4);
+                        if(nativeMatch(cue,oa,ob,oc)) {
+                            matched=true;break;
+                        }
+                    }
+                    if(!matched)continue;
+                    Rect q=clip({lcd[other].l+cue.x,lcd[other].t+cue.y,
+                                 lcd[other].l+cue.x+cue.w,lcd[other].t+cue.y+cue.h},nativeOther);
+                    if(!q.valid() || current.contains(q))continue;
+                    const int cx=(q.l+q.r)/2,cy=(q.t+q.b)/2;
+                    // Nearby hazards and navigational objects only, not all
+                    // scenery that might happen to be on the other LCD.
+                    // The native deck is 256 px wide; include imminent
+                    // hazards across it even if Sonic stands on an end.
+                    const int lateral=cartHazard?160:lookaheadX(cue.type);
+                    const int center=cartHazard?cartCenter:playerX;
+                    if(std::abs(cx-center)>lateral || std::abs(cy-playerY)>(cartHazard?420:320))continue;
+                    if(cartHazard && cy>playerY+32)continue;
+                    if(cartHazard){cartCue=true;continue;}
+                    selection.add(inflate(q,12),world,width,height,WorldViewport::maxHeight);
+                }
+            }
+        }
+        // Night Carnival's SwingSky (BD) has a real pivot above the
+        // hanging player. The usual wide frame can crop that pivot even
+        // while the DS LCD shows it. Engine A often has no sprite origin
+        // when the player is 3D: use its submitted native camera instead.
+        const bool skySwing=contextual && !frozenSubmission && zone==3 &&
+            owner>=0x02000000 && owner<=0x023ffd80 &&
+            entry>=stageObjectMap+4 && entry<=0x023ffff4 &&
+            entry-stageObjectMap<0x100000 && cell_read<uint16_t>(entry+2)==0xbd &&
+            cell_read<uint32_t>(player+0x68)==0x0234e0f8 &&
+            cell_read<uint32_t>(owner+0x68)==0x02317e50 &&
+            cell_read<uint32_t>(owner+0x204)==player;
+        if(skySwing) {
+            using namespace rush_context;
+            const Rect world{0,0,extent[0],extent[1]};
+            const Rect current{left,top,left+width,top+height};
+            const int sx=cell_read<int32_t>(owner+0x10)>>8;
+            const int sy=cell_read<int32_t>(owner+0x14)>>8;
+            const Rect pivot{sx-36,sy-44,sx+37,sy+37};
+            bool seen=false;
+            for(int e=0;e<2;++e) {
+                if(!job.engine_active[e])continue;
+                const int ox=e==0?nativeLeft:spriteOrigin[e].valid?spriteOrigin[e].x:(pos[e][0]>>8)-shake[0];
+                const int oy=e==0?nativeTop:spriteOrigin[e].valid?spriteOrigin[e].y:(pos[e][1]>>8)-shake[1];
+                seen|=Rect{ox,oy,ox+256,oy+192}.contains(sx,sy);
+            }
+            if(seen && !current.contains(pivot)) {
+                Selection swing=selection;
+                swing.needed=clip(join(swing.needed,{playerX-48,playerY-60,
+                                                  playerX+49,playerY+96}),world);
+                if(swing.add(pivot,world,width,height,WorldViewport::maxHeight))
+                    selection=swing;
+            }
+        }
+        const int cartOriginalTop=top,cartOriginalLeft=left,cartOriginalWidth=width,cartOriginalHeight=height;
+        bool cartFrame=false;
+        const bool cartStage=zone==2 && WorldViewport::maxContextHeight>WorldViewport::maxHeight;
+        const bool cartRun=cartContext || cartCamera.latched || cartCamera.extra>0.5f ||
+                           std::abs(cartCamera.offX)>0.5f || std::abs(cartCamera.offY)>0.5f;
+        if(cartStage && contextual && cartRun) {
+            using namespace rush_context;
+            // The exact submitted 3D point and deck polygon share the same
+            // camera transform as modelX/modelY and the renderer below.
+            const int mx=projected3D?pose.screen[0]+cameraX:playerX;
+            const int my=projected3D?pose.screen[1]+cameraY:playerY;
+            const Rect playerBox{mx-36,my-44,mx+37,my+45};
+            Rect deck{};
+            const auto& surface=margins::visibleCart;
+            if(projected3D && surface.present) for(int i=0;i<2*surface.half;++i) {
+                const auto& span=surface.deck[i];if(span.top>span.bottom)continue;
+                const int x=cameraX+i+128-surface.half;
+                deck=join(deck,{x,cameraY+span.top,x+1,cameraY+span.bottom+1});
+            }
+            const bool nearby=deck.valid() && mx>=deck.l-64 && mx<=deck.r+64 &&
+                              my>=deck.t-192 && my<=deck.b+64;
+            if(deck.valid())deck=inflate(deck,12);
+            const int otherX=spriteOrigin[1].valid?spriteOrigin[1].x:(pos[1][0]>>8)-shake[0];
+            const int otherY=spriteOrigin[1].valid?spriteOrigin[1].y:(pos[1][1]>>8)-shake[1];
+            const Rect upper{otherX,otherY,otherX+256,otherY+192};
+            cartFrame=cartCamera.apply(stage,clock,true,frozenSubmission,cartContext,nearby,
+                 cartCue,playerBox,deck,upper,extent[0],extent[1],WorldViewport::maxContextHeight,
+                 width,height,left,top);
+            contextCamera.reset();
+        } else {
+            cartCamera.reset();
+            contextCamera.apply(stage,clock,contextual,frozenSubmission,selection,
+                              playerX,playerY,extent[0],extent[1],width,height,left,top);
+        }
+        // RopeC's shaft can contain an actual upper-LCD ring trail leading
+        // to an exit. Keep ordinary RopeC framing unless a native stationary
+        // ring group is both visible above the attached rider and cropped.
+        const bool leafStage=zone==0 && contextual &&
+            WorldViewport::maxContextHeight>WorldViewport::maxHeight;
+        const bool leafEntry=leafStage && owner>=0x02000000 && owner<=0x023ffdf0 &&
+            stageObjectMap && entry>=stageObjectMap+4 && entry<=0x023ffff4 &&
+            entry-stageObjectMap<0x100000 && cell_read<uint8_t>(entry)==255 &&
+            cell_read<uint16_t>(entry+2)==0x7a;
+        const bool leafRide=leafEntry && cell_read<uint32_t>(player+0x68)==0x023543a4 &&
+            cell_read<uint32_t>(owner+0x68)==0x02314e60 && cell_read<uint32_t>(owner+0x204)==player;
+        if(leafStage && (leafRide || leafRopeCamera.latched || leafRopeCamera.extra>0.5f ||
+              std::abs(leafRopeCamera.offX)>0.5f || std::abs(leafRopeCamera.offY)>0.5f)) {
+            using namespace rush_context;
+            const Rect world{0,0,extent[0],extent[1]}, normal{left,top,left+width,top+height};
+            const int mx=projected3D?pose.screen[0]+cameraX:playerX;
+            const int my=projected3D?pose.screen[1]+cameraY:playerY;
+            const Rect rider{mx-56,my-60,mx+57,my+61};
+            Rect device{},route{};
+            int visibleRings=0,high=0,low=0;
+            if(leafRide) {
+                const int ox=cell_read<int32_t>(owner+0x10)>>8,oy=cell_read<int32_t>(owner+0x14)>>8;
+                device={ox-40,oy-60,ox+41,oy+70};
+                for(int e=0;e<2;++e) {
+                    if(!job.engine_active[e] || !job.oam[e])continue;
+                    const int lx=e==0?nativeLeft:spriteOrigin[e].valid?spriteOrigin[e].x:(pos[e][0]>>8)-shake[0];
+                    const int ly=e==0?nativeTop:spriteOrigin[e].valid?spriteOrigin[e].y:(pos[e][1]>>8)-shake[1];
+                    const Rect lcd{lx,ly,lx+256,ly+192};
+                    if(ly+96>=playerY-100 || lcd.contains(playerX,playerY))continue;
+                    route=clip(lcd,world);
+                    const auto ringMap=cell_read<uint32_t>(0x0236aaa0);
+                    const auto mgr=cell_read<uint32_t>(0x0236ac80);
+                    const auto work=mgr>=0x02000000 && mgr<=0x023fffe0?cell_read<uint32_t>(mgr+16):0;
+                    if(!ringMap || work<0x02000000 || work>0x023ff7f0 ||
+                       cell_read<uint32_t>(work+4)!=0x0235ab48 || (cell_read<uint32_t>(work)&1))continue;
+                    for(int i=0;i<64;++i) {
+                        const auto slot=work+0x1a0+i*28;
+                        if(cell_read<uint16_t>(slot+16)!=0x80 || (cell_read<uint16_t>(slot+18)&0x7fff)!=0x620)continue;
+                        const auto address=cell_read<uint32_t>(slot+24);
+                        if(address<ringMap || address-ringMap>=0x100000)continue;
+                        const int x=cell_read<int32_t>(slot)>>8,y=cell_read<int32_t>(slot+4)>>8;
+                        if(std::abs(x-ox)>80 || !lcd.contains(x,y) || normal.contains({x-8,y-16,x+8,y+16}))continue;
+                        bool submitted=false;
+                        for(int n=0;n<128;++n) {
+                            const auto* obj=job.oam[e]+n*8;
+                            const auto a=view16(obj,0),b=view16(obj,2);
+                            if((a&0x300)==0x200 || (a>>14)!=0 || (b>>14)!=1)continue;
+                            const int dx=((int(b&511)-(x-lx-8)+256)&511)-256;
+                            const int dy=((int(a&255)-(y-ly)+128)&255)-128;
+                            if(std::abs(dx)<=2 && (std::abs(dy)<=2 || std::abs(dy+16)<=2)) {submitted=true;break;}
+                        }
+                        if(!submitted)continue;
+                        if(!visibleRings)high=low=y;else {high=std::min(high,y);low=std::max(low,y);}
+                        ++visibleRings;
+                    }
+                }
+            }
+            const bool cue=route.valid() && visibleRings>=2 && low-high>=24;
+            if((leafRide && cue) || leafRopeCamera.latched || leafRopeCamera.extra>0.5f ||
+                  std::abs(leafRopeCamera.offX)>0.5f || std::abs(leafRopeCamera.offY)>0.5f) {
+                leafRopeCamera.apply(stage,clock,true,frozenSubmission,leafRide,false,cue,rider,device,route,
+                    extent[0],extent[1],WorldViewport::maxContextHeight,width,height,left,top);
+                contextCamera.reset();
+            }
+        } else leafRopeCamera.reset();
+        // Altitude Limit B3/B4 use distinct verified native player actions.
+        // Neither may trigger the B5 glider aperture or its course renderer.
+        // During the flight, preserve the native other LCD's route in one
+        // aspect-correct, eased view. No motion/control/guest writes.
+        const bool altitudeStage=zone==5 && contextual &&
+            WorldViewport::maxContextHeight>WorldViewport::maxHeight;
+        const bool carrierEntry=altitudeStage && owner>=0x02000000 && owner<=0x023ffdf0 &&
+            stageObjectMap && entry>=stageObjectMap+4 && entry<=0x023ffff4 &&
+            entry-stageObjectMap<0x100000 && cell_read<uint8_t>(entry)==255;
+        const auto carrierID=carrierEntry?cell_read<uint16_t>(entry+2):0;
+        const auto riderState=altitudeStage?cell_read<uint32_t>(player+0x68):0;
+        const auto carrierState=carrierEntry?cell_read<uint32_t>(owner+0x68):0;
+        // Real Saucer ride requires its native reciprocal rider link.
+        const bool saucer=carrierID==0xb3 && riderState==0x0234f614 &&
+            carrierState==0x023156e0 && cell_read<uint32_t>(owner+0x204)==player;
+        // 0x0234f054 is exclusively the flying parachute action. The
+        // map pickup may retire far behind its independently owned canopy;
+        // the native action remains authoritative until landing/release.
+        const bool chute=riderState==0x0234f054 ||
+            (carrierID==0xb4 && carrierState==0x0231206c && riderState==0x0234f3b4);
+        const bool carrierAttached=saucer || chute;
+        const bool carrierRun=carrierAttached || altitudeCarrierCamera.latched ||
+            altitudeCarrierCamera.extra>0.5f || std::abs(altitudeCarrierCamera.offX)>0.5f ||
+            std::abs(altitudeCarrierCamera.offY)>0.5f;
+        if(altitudeStage && carrierRun) {
+            using namespace rush_context;
+            const Rect world{0,0,extent[0],extent[1]};
+            const int mx=projected3D?pose.screen[0]+cameraX:playerX;
+            const int my=projected3D?pose.screen[1]+cameraY:playerY;
+            const Rect rider{mx-32,my-44,mx+33,my+45};
+            Rect device{};
+            if(saucer) {
+                const int ox=cell_read<int32_t>(owner+0x10)>>8;
+                const int oy=cell_read<int32_t>(owner+0x14)>>8;
+                // Include the native disk and its downward flame; this
+                // rectangle affects framing only, never object rendering.
+                device={ox-44,oy-40,ox+45,oy+76};
+            }
+            if(chute) {
+                // The travelling canopy is a separate native effect with
+                // parent player+0x88 and -48px offset; not the map pickup.
+                device={mx-57,my-94,mx+58,my+30};
+            }
+            Rect lcd[2];
+            for(int e=0;e<2;++e) {
+                const int ox=e==0?nativeLeft:spriteOrigin[e].valid?spriteOrigin[e].x:(pos[e][0]>>8)-shake[0];
+                const int oy=e==0?nativeTop:spriteOrigin[e].valid?spriteOrigin[e].y:(pos[e][1]>>8)-shake[1];
+                if(job.engine_active[e])lcd[e]=clip({ox,oy,ox+256,oy+192},world);
+            }
+            Rect route{};
+            const int pe=lcd[0].contains(playerX,playerY) &&
+                (!lcd[1].contains(playerX,playerY) ||
+                 std::abs(playerY-lcd[0].t-96)<=std::abs(playerY-lcd[1].t-96))?0:1;
+            if(lcd[pe].valid() && lcd[pe].contains(playerX,playerY) && lcd[1-pe].valid()) {
+                // Follow only actual DS viewport coverage; choose no unseen
+                // destination or route from authored spawn coordinates.
+                route=lcd[1-pe];
+            }
+            if(!carrierAttached) route={};
+            altitudeCarrierCamera.apply(stage,clock,true,frozenSubmission,
+                carrierAttached,false,carrierAttached,rider,device,route,
+                extent[0],extent[1],WorldViewport::maxContextHeight,width,height,left,top);
+            contextCamera.reset();
+        } else altitudeCarrierCamera.reset();
+        // WaterJet contact records the exact native source event at player+3e4
+        // (02355da4), then enters the ordinary air action (0234a288).
+        // Unlike proximity, animation or velocity alone, that claimed entry
+        // identifies a real jet-assisted launch. No guest motion is changed.
+        const bool jetStage=zone==1 && contextual &&
+            WorldViewport::maxContextHeight>WorldViewport::maxHeight;
+        const auto launchEntry=jetStage?cell_read<uint32_t>(player+0x3e4):0;
+        const bool jetEntry=jetStage && stageObjectMap && launchEntry>=stageObjectMap+4 &&
+            launchEntry<=0x023ffff4 && launchEntry-stageObjectMap<0x100000 &&
+            cell_read<uint8_t>(launchEntry)==255 && cell_read<uint16_t>(launchEntry+2)==0x85;
+        const auto jetAction=jetStage?cell_read<uint32_t>(player+0x68):0;
+        const bool jetActive=jetEntry && jetAction==0x0234a288 &&
+            (cell_read<int16_t>(player+0x30)<0 || waterJetCamera.latched);
+        // During the native wind-up/firing cycle, a nearby waiting player
+        // originally saw the destination on the other DS LCD before contact.
+        // Locate the actual native task, not a map-preview event or guess.
+        bool jetWaiting=false;
+        if(jetStage && !jetEntry && stageObjectMap &&
+            (jetAction==0x0234a288 || jetAction==0x0234aec8 ||
+             jetAction==0x0234bfa0 || jetAction==0x02348350)) {
+            const auto tail=cell_read<uint32_t>(0x022b4580);
+            auto task=cell_read<uint32_t>(0x022b457c);
+            for(int n=0;n<256 && task && task!=tail;++n,task=cell_read<uint32_t>(task+4)) {
+                if(task<0x02000000 || task>0x023fffe4)break;
+                if(cell_read<uint32_t>(task+12)!=0x022fb9c8)continue;
+                const auto work=cell_read<uint32_t>(task+16);
+                if(work<0x02000000 || work>0x023ffdf0)continue;
+                const auto state=cell_read<uint32_t>(work+0x68);
+                if(state!=0x0231bec0 && state!=0x0231bdf8)continue;
+                const auto record=cell_read<uint32_t>(work+0x1e0);
+                if(record<stageObjectMap+4 || record>0x023ffff4 ||
+                    record-stageObjectMap>=0x100000 || cell_read<uint8_t>(record)!=255 ||
+                    cell_read<uint16_t>(record+2)!=0x85)continue;
+                const int ox=cell_read<int32_t>(work+0x10)>>8;
+                const int oy=cell_read<int32_t>(work+0x14)>>8;
+                if(std::abs(playerX-ox)>112 || playerY<oy-84 || playerY>oy+18)continue;
+                for(int e=0;e<2;++e) {
+                    if(!job.engine_active[e])continue;
+                    const int lx=e==0?nativeLeft:spriteOrigin[e].valid?spriteOrigin[e].x:(pos[e][0]>>8)-shake[0];
+                    const int ly=e==0?nativeTop:spriteOrigin[e].valid?spriteOrigin[e].y:(pos[e][1]>>8)-shake[1];
+                    if(rush_context::Rect{lx,ly,lx+256,ly+192}.contains(ox,oy))jetWaiting=true;
+                }
+                if(jetWaiting)break;
+            }
+        }
+        const bool jetEngaged=jetActive || jetWaiting;
+        if(jetStage && (jetEngaged || waterJetCamera.latched || waterJetCamera.extra>0.5f ||
+              std::abs(waterJetCamera.offX)>0.5f || std::abs(waterJetCamera.offY)>0.5f)) {
+            using namespace rush_context;
+            const Rect world{0,0,extent[0],extent[1]};
+            const int mx=projected3D?pose.screen[0]+cameraX:playerX;
+            const int my=projected3D?pose.screen[1]+cameraY:playerY;
+            const Rect rider{mx-32,my-44,mx+33,my+45};
+            Rect lcd[2];
+            for(int e=0;e<2;++e) {
+                const int ox=e==0?nativeLeft:spriteOrigin[e].valid?spriteOrigin[e].x:(pos[e][0]>>8)-shake[0];
+                const int oy=e==0?nativeTop:spriteOrigin[e].valid?spriteOrigin[e].y:(pos[e][1]>>8)-shake[1];
+                if(job.engine_active[e])lcd[e]=clip({ox,oy,ox+256,oy+192},world);
+            }
+            Rect route{};
+            const int pe=lcd[0].contains(playerX,playerY) && (!lcd[1].contains(playerX,playerY) ||
+                 std::abs(playerY-lcd[0].t-96)<=std::abs(playerY-lcd[1].t-96))?0:1;
+            if(jetEngaged && lcd[pe].contains(playerX,playerY) && lcd[1-pe].valid())route=lcd[1-pe];
+            const bool cue=route.valid() && !Rect{left,top,left+width,top+height}.contains(route);
+            waterJetCamera.apply(stage,clock,true,frozenSubmission,jetEngaged,false,
+                cue,rider,{},route,extent[0],extent[1],WorldViewport::maxContextHeight,width,height,left,top);
+            if(jetEngaged)contextCamera.reset();
+        } else waterJetCamera.reset();
+        // Dead Line: show the visible path before and through the fast
+        // transport animation, instead of selecting a physical LCD at random.
+        const bool deadLineStage=zone==6 && contextual &&
+            WorldViewport::maxContextHeight>WorldViewport::maxHeight;
+        const bool rideEntry=deadLineStage && owner>=0x02000000 && owner<=0x023ffdf0 &&
+            entry>=stageObjectMap+4 && entry<=0x023ffff4 && entry-stageObjectMap<0x100000 &&
+            cell_read<uint8_t>(entry)==255 && cell_read<uint16_t>(entry+2)==0x93;
+        const bool rideAttached=rideEntry && cell_read<uint32_t>(player+0x68)==0x02351a8c &&
+            cell_read<uint32_t>(owner+0x68)==0x02313cfc && cell_read<uint32_t>(owner+0x204)==player;
+        bool rideWaiting=false;
+        if(deadLineStage && !rideAttached && !frozenSubmission) {
+            using namespace rush_context;
+            for(const auto& cue:contextCells) {
+                if(cue.type!=0x93 || cue.engine<0 || cue.engine>1 || !job.oam[cue.engine])continue;
+                const int e=cue.engine;
+                const int ox=e==0?nativeLeft:spriteOrigin[e].valid?spriteOrigin[e].x:(pos[e][0]>>8)-shake[0];
+                const int oy=e==0?nativeTop:spriteOrigin[e].valid?spriteOrigin[e].y:(pos[e][1]>>8)-shake[1];
+                const int cx=ox+cue.x+cue.w/2,cy=oy+cue.y+cue.h/2;
+                if(std::abs(playerX-cx)>136 || std::abs(playerY-cy)>64)continue;
+                for(int n=0;n<128;++n) {
+                    const auto* obj=job.oam[e]+n*8;
+                    if(nativeMatch(cue,view16(obj,0),view16(obj,2),view16(obj,4))) {
+                        rideWaiting=true;break;
+                    }
+                }
+                if(rideWaiting)break;
+            }
+            // A fast approaching character can reach the visible stage
+            // prop before the animator supplies a matched OAM cell.
+            // Confirm the live scene object and its nearby world position.
+            if(!rideWaiting) {
+                const auto tail=cell_read<uint32_t>(0x022b4580);
+                auto task=cell_read<uint32_t>(0x022b457c);
+                for(int n=0;n<256 && task && task!=tail;++n,task=cell_read<uint32_t>(task+4)) {
+                    if(task<0x02000000 || task>0x023fffe4)break;
+                    const auto work=cell_read<uint32_t>(task+16);
+                    if(work<0x02000000 || work>0x023ffdf0)continue;
+                    const auto record=cell_read<uint32_t>(work+0x1e0);
+                    if(record<stageObjectMap+4 || record>0x023ffff4 ||
+                       record-stageObjectMap>=0x100000 || cell_read<uint8_t>(record)!=255 ||
+                       cell_read<uint16_t>(record+2)!=0x93 ||
+                       cell_read<uint32_t>(work+0x68)==0x02313cfc)continue;
+                    const int ox=cell_read<int32_t>(work+0x10)>>8,oy=cell_read<int32_t>(work+0x14)>>8;
+                    if(std::abs(playerX-ox)>144 || std::abs(playerY-oy)>64)continue;
+                    for(int e=0;e<2;++e) {
+                        if(!job.engine_active[e])continue;
+                        const int lx=e==0?nativeLeft:spriteOrigin[e].valid?spriteOrigin[e].x:(pos[e][0]>>8)-shake[0];
+                        const int ly=e==0?nativeTop:spriteOrigin[e].valid?spriteOrigin[e].y:(pos[e][1]>>8)-shake[1];
+                        if(Rect{lx,ly,lx+256,ly+192}.contains(ox,oy)){rideWaiting=true;break;}
+                    }
+                    if(rideWaiting)break;
+                }
+            }
+        }
+        if(deadLineStage && (rideAttached || rideWaiting || deadLineRideCamera.latched ||
+                             deadLineRideCamera.extra>0.5f)) {
+            using namespace rush_context;
+            const int mx=projected3D?pose.screen[0]+cameraX:playerX;
+            const int my=projected3D?pose.screen[1]+cameraY:playerY;
+            const Rect rider{mx-32,my-44,mx+33,my+45};
+            Rect device{};
+            if(rideAttached) {
+                const int ox=cell_read<int32_t>(owner+0x10)>>8;
+                const int oy=cell_read<int32_t>(owner+0x14)>>8;
+                device={ox-44,oy-44,ox+45,oy+45};
+            }
+            const int baseWidth=width,baseHeight=height,baseLeft=left,baseTop=top;
+            deadLineRideCamera.apply(stage,clock,true,frozenSubmission,rideAttached,rideWaiting,
+                rider,device,extent[0],extent[1],WorldViewport::maxContextHeight,width,height,left,top);
+            if(rideAttached||rideWaiting||deadLineRideCamera.latched)contextCamera.reset();
+            if(std::getenv("RUSH_DEADLINE_CAMERA_QA") && (rideAttached||rideWaiting||clock%5==0))
+                fprintf(stderr,"[ride-camera-qa] tick=%u attach=%d waiting=%d player=%d,%d base=%d,%d,%d,%d view=%d,%d,%d,%d anchor=%f,%f grace=%d\n",clock,rideAttached,rideWaiting,mx,my,baseLeft,baseTop,baseWidth,baseHeight,left,top,width,height,deadLineRideCamera.anchorX,deadLineRideCamera.anchorY,deadLineRideCamera.grace);
+        } else deadLineRideCamera.reset();
+        // Optional diagnostic of scene composition while the player is at
+        // the original rotating-launcher prop, not any gameplay modification.
+        if(deadLineStage && std::getenv("RUSH_CANNON_CAMERA_QA")) {
+            const auto tail=cell_read<uint32_t>(0x022b4580);
+            auto task=cell_read<uint32_t>(0x022b457c);
+            for(int n=0;n<256 && task && task!=tail;++n,task=cell_read<uint32_t>(task+4)) {
+                if(task<0x02000000 || task>0x023fffe4)break;
+                if(cell_read<uint32_t>(task+12)!=0x02304768)continue;
+                const auto work=cell_read<uint32_t>(task+16);
+                if(work<0x02000000 || work>0x023ffcc0)continue;
+                const auto record=cell_read<uint32_t>(work+0x1e0);
+                if(record<stageObjectMap+4 || record>0x023ffff4 || record-stageObjectMap>=0x100000 ||
+                   cell_read<uint8_t>(record)!=255 || cell_read<uint16_t>(record+2)!=0x95)continue;
+                const int x=cell_read<int32_t>(work+0x10)>>8,y=cell_read<int32_t>(work+0x14)>>8;
+                if(std::abs(playerX-x)>240 || std::abs(playerY-y)>220)continue;
+                fprintf(stderr,"[cannon-camera-qa] tick=%u player=%d,%d action=%x owner=%x sceneProp=%x state=%x draw=%x reciprocal=%x center=%d,%d view=%d,%d,%d,%d\n",
+                    clock,playerX,playerY,cell_read<uint32_t>(player+0x68),owner,work,
+                    cell_read<uint32_t>(work+0x68),cell_read<uint32_t>(work+0x70),
+                    cell_read<uint32_t>(work+0x204),x,y,left,top,width,height);
+            }
+        }
+        const bool cartBackdrop=cartFrame && zone==2 && job.engine_active[0] && job.vram[0] &&
+            job.palette[0] && (u.dispcnt&0x200u) && (u.bgcnt[1]&0x8000u) && bg_kind(u,1)==BgKind::Text;
+        if(traceFile() || colorFile() || sweepFile()) traceOwners.assign(width*height,0);
         worldLeft=left;
         worldTop=top;
         worldExtent[0]=extent[0];
@@ -645,7 +1132,32 @@ struct WorldFrame {
                 skyColumn[x]=uint8_t(std::min(column,511-column));
             }
         }
+        // The original Mirage BBG is one coherent 512x512 atlas; the roof
+        // cap is art in rows 194..231, not a seam between two LCD bands.
+        // Anchor its phase to the ordinary view, independent of contextual
+        // camera zoom/pan, so the expanded view cannot skip the cap or wrap
+        // desert across the lower temple. Exit/goal retain ordinary phase.
+        const auto cartPhase=cartBackdrop?rush_mirage::Backdrop::phase(
+            cartOriginalLeft,cartOriginalTop,cartOriginalWidth,cartOriginalHeight,
+            width,height,extent[1],sourceHeight):rush_mirage::Backdrop{};
+        uint32_t cartBgRow[WorldViewport::maxWidth];int cartLastRow=-1;
         for(int y=0;y<height;y++) {
+            // One nearest-neighbour scale for both axes, preserving shapes.
+            if(cartBackdrop) {
+                const int sy=cartPhase.row(y);
+                if(sy!=cartLastRow) {
+                    cartLastRow=sy;
+                    for(int x=0;x<cartPhase.columns;x+=256) {
+                        BgLine row;const int count=std::min(256,cartPhase.columns-x);
+                        decode_text_line(u,0,1,sy-int(u.bgy[1]),job.palette[0],vram,row,
+                                         cartPhase.x+x-int(u.bgx[1]),count);
+                        for(int i=0;i<count;++i)
+                            cartBgRow[x+i]=lut[(row.color[i]?row.color[i]:view16(job.palette[0],0))&32767];
+                    }
+                }
+                for(int x=0;x<width;++x)pixels[y*width+x]=cartBgRow[cartPhase.column(x)];
+                continue;
+            }
             const auto pal=split?reinterpret_cast<const uint8_t*>(sky[y>=waterRow]):job.palette[0];
             const int rowY=skyTop+y*visible/height;
             const int sourceY=cloudSky && rowY>=240?rowY+gap+overlap:rowY;
@@ -705,8 +1217,59 @@ struct WorldFrame {
         // priority to its world columns, independent of the camera width.
         const bool altitudePlane=zone==5 && u.bgcnt[2]==0x8010;
         uint32_t action=0;
-        gliderBank=altitudePlane && act==0 && read(player+0x68,action) &&
-            (action==0x0234ee38 || action==0x0234ec78);
+        const bool z62CloudBank=altitudePlane && act==1 && read(player+0x68,action) &&
+            (action==0x0234ee38 || action==0x0234eccc) && playerX>=23520 && playerX<=24880;
+        gliderBank=altitudePlane && read(player+0x68,action) &&
+            (act==0 ? (action==0x0234ee38 || action==0x0234ec78) : z62CloudBank);
+                // The pillar is the actual USA decoration stack 0x95, not BG2
+        // scenery or a color heuristic. Authenticate its current native OBJ
+        // against the submitted cell and exact ROM map offsets in both acts.
+        if(gliderAdapt && cloudSky && gliderAction==0x0234ec78 && stageDecorationMap &&
+           job.oam[0] && dx[0]>0) {
+            bool covered[192]{}; int edge=256, candidates=0, matches=0;
+            for(const auto& cell:gliderPillarCells) {
+                if(cell.engine || cell.x>=32 || cell.x+cell.w<=0 || cell.y>=192 || cell.y+cell.h<=0 ||
+                   !glider_pillar_entry(act,cell.entry,stageDecorationMap)) continue;
+                ++candidates;
+                bool native=false;
+                for(int slot=0;slot<128;++slot) {
+                    const auto* oam=job.oam[0]+8*slot;
+                    if(view16(oam,0)==cell.a && view16(oam,2)==cell.b && view16(oam,4)==cell.c) {native=true; break;}
+                }
+                if(!native) continue;
+                ++matches;
+                edge=std::min(edge,cell.x);
+                for(int y=std::max(0,cell.y);y<std::min(192,cell.y+cell.h);++y) covered[y]=true;
+            }
+            if(stageClock%60==0) std::fprintf(stderr,"[glider-pillar-probe] tick=%u captures=%zu eligible=%d matches=%d rows=%lld edge=%d dx=%d\n",
+                stageClock,gliderPillarCells.size(),candidates,matches,(long long)std::count(std::begin(covered),std::end(covered),true),edge,dx[0]);
+            const bool authenticated=edge<32 && std::count(std::begin(covered),std::end(covered),true)>=96;
+            if(authenticated) {
+                rememberedPillarEdge=edge;
+                rememberedPillarStage=stage;
+                rememberedPillarClock=stageClock;
+            } else if(frozenSubmission && rememberedPillarStage==stage &&
+                      stageClock>=rememberedPillarClock && stageClock-rememberedPillarClock<=1) {
+                // The pause task reuses the native OAM without submitting a
+                // new decoration batch. Retain only the authenticated edge.
+                edge=rememberedPillarEdge;
+            } else {
+                rememberedPillarStage=-1;
+                edge=256;
+            }
+            if(edge<32) {
+                // Never overwrite any pixel belonging to the real native LCD.
+                flightPillarEdge=std::clamp(dx[0]+std::min(0,edge),0,dx[0]);
+                if(flightPillarEdge>0) {
+                    flightSky.resize(size_t(flightPillarEdge)*height);
+                    for(int row=0;row<height;++row)
+                        std::copy_n(pixels+row*width,flightPillarEdge,flightSky.data()+row*flightPillarEdge);
+                }
+                if(stageClock%60==0) std::fprintf(stderr,"[glider-pillar] tick=%u native-edge=%d dx=%d mask=%d\n",
+                    stageClock,edge,dx[0],flightPillarEdge);
+            }
+        }
+        else rememberedPillarStage=-1;
         const int back=(u.bgcnt[2]&3)>(u.bgcnt[3]&3)?2:3;
         for(int bg:{back,5-back}) {
             if(!(u.dispcnt&(0x100u<<bg))) continue;
@@ -731,7 +1294,7 @@ struct WorldFrame {
                 }
                 for(int bx=left/64;bx*64<right;bx++) {
                     const int column=bx<cols?bx:cols-period+(bx-cols)%period;
-                    const bool bank=bg==2 && gliderBank && bx>=11456/64 && bx<12672/64;
+                    const bool bank=bg==2 && !act && gliderBank && bx>=11456/64 && bx<12672/64;
                     const int priority=bank?2:(u.bgcnt[bg]&3);
                     uint16_t id,block[64];
                     if(!read(address+2*column,id) ||
@@ -768,7 +1331,47 @@ struct WorldFrame {
                 }
             }
         }
+        // Act 2's diagonal bank is authored as 21 overlapping crest OBJs
+        // over a solid fill. Extend beneath the actual last opaque texel of
+        // each crest column, not rectangular metatiles. The original slope
+        // continues through the white flight transition beyond the final tile.
+        if(z62CloudBank) {
+            const auto& art=viewportArt();
+            constexpr int first=23552,last=24832;
+            std::array<int,last-first> bottom{};
+            bottom.fill(INT_MAX);
+            for(const auto& p:art.placements[stage]) {
+                if(p.object || p.image!=0x97 || p.x<first || p.x>=last) continue;
+                const auto& f=art.frames[p.frame];
+                for(int i=0;i<f.w;++i) {
+                    int wx=p.x+f.x+i;
+                    if(wx<first || wx>=last) continue;
+                    for(int j=f.h-1;j>=0;--j) if(f.colors[j*f.w+i]>>31) {
+                        bottom[wx-first]=std::min(bottom[wx-first],int(p.y)+f.y+j);
+                        break;
+                    }
+                }
+            }
+            int lo=0,hi=last-first-1;
+            while(lo<=hi && bottom[lo]==INT_MAX) ++lo;
+            while(hi>=lo && bottom[hi]==INT_MAX) --hi;
+            if(lo<=hi) for(int x=0;x<width;++x) {
+                const int ix=left+x-first;
+                const int a=std::clamp(ix,lo,hi);
+                int b=a;
+                while(b<hi && bottom[b]==INT_MAX) ++b;
+                if(bottom[b]==INT_MAX) continue;
+                const int from=bottom[b]-(ix-b)*5/7-top;
+                for(int y=std::max(0,from);y<height;++y) {
+                    const int at=y*width+x;
+                    if((layers[at]&31)!=2) continue;
+                    pixels[at]=lut[0x7bff];
+                    layers[at]=(2<<5)|4;
+                }
+            }
+        }
         margins::active=true;
+        margins::gliderLandingNearClip=zone==5 && gliderAction==0x0234e474 && projected3D;
         margins::left=-projectionX-32; margins::top=-projectionY-32;
         margins::right=width-projectionX+32; margins::bottom=height-projectionY+32;
         { margins::Timer cost{margins::cells};
@@ -1833,27 +2436,34 @@ struct WorldFrame {
 
     void drawSpritePass(const LineJob& job,unsigned& total) {
         const auto& art=viewportArt();
+        if(viewportStage==11 && gliderBank) {
+            const auto& catalogue=art.placements[viewportStage];
+            std::stable_partition(spritePass.commands.begin(),spritePass.commands.end(),[&](const objects::Command& cmd) {
+                const auto& p=catalogue[cmd.index];
+                return !p.object && p.image==0x97 && p.x>=23552 && p.x<24832;
+            });
+        }
         spritePass.draw(resolved,[&](objects::Command& cmd,const objects::Pose& pose) {
             currentPlacement=pose.address;
+            const auto& p=art.placements[viewportStage][cmd.index];
+            const bool bank=gliderBank && !p.object && p.x>=(viewportStage==11?23552:11456) && p.x<(viewportStage==11?24832:12672);
+            const bool cloud=bank && p.image==0x97;
+            const bool shadow=bank && p.image>=0xdd && p.image<=0xe0;
             if(cmd.partCount) {
                 for(unsigned j=0;j<cmd.partCount;++j) {
                     const auto& part=sceneryParts[cmd.firstPart+j];
                     const auto& cell=art.frames[part.frame];
                     paintDecorationCell(job,cell,part.x+cell.x-worldLeft,part.y+cell.y-worldTop,
-                                        cmd.written,cmd.inside,cmd.tintFrom);
+                                        cmd.written,cmd.inside,cmd.tintFrom,false,viewportStage==11 && cloud,viewportStage==11 && shadow);
                 }
             } else if(pose.cells>=0) {
                 for(const auto& cell:livePlacements[pose.cells].cells)
                     paintDecorationCell(job,cell,cell.x-worldLeft,cell.y-worldTop,
-                                        cmd.written,cmd.inside,cmd.tintFrom);
+                                        cmd.written,cmd.inside,cmd.tintFrom,false,viewportStage==11 && cloud,viewportStage==11 && shadow);
             } else {
                 const auto& cell=art.frames[pose.frame];
                 // The textured crest is a separate OBJ on Android. It
                 // must sit behind the glider along with the solid BG2 fill.
-                const auto& p=art.placements[viewportStage][cmd.index];
-                const bool bank=gliderBank && !p.object && p.x>=11456 && p.x<12672;
-                const bool cloud=bank && p.image==0x97;
-                const bool shadow=bank && p.image>=0xdd && p.image<=0xe0;
                 paintDecorationCell(job,cell,pose.x+cell.x-worldLeft,pose.y+cell.y-worldTop,
                                     cmd.written,cmd.inside,cmd.tintFrom,false,cloud,shadow);
             }
@@ -2127,6 +2737,104 @@ struct WorldFrame {
         return nullptr;
     }
 
+    // The foreground cloud band is authored screen-relative, not on the
+    // level map. Reprojecting it from the DS LCD to world coordinates
+    // exposes the texture's hard bottom and vertical tile edges. Preserve
+    // the same live sprite cells and hardware priorities, but anchor them
+    // to the bottom of the expanded presentation instead. The original
+    // LCD raster remains unchanged (managed=1 excludes host world copies).
+    bool anchorScreenClouds(const LineJob& job) {
+        if(viewportStage/2!=5 || !width) return false;
+        static const bool enabled=[] {
+            const auto* old=std::getenv("RUSH_LEGACY_CLOUD_BAND");
+            return !(old && std::strcmp(old,"1")==0);
+        }();
+        if(!enabled) return false;
+        if(frozenCloudStage!=viewportStage || stageClock<frozenCloudClock ||
+           stageClock-frozenCloudClock>1) frozenCloudCells.clear();
+        const auto captured=std::count_if(pending_cells.begin(),pending_cells.end(),
+            [](const StageCell& s) { return s.screenCloud!=0; });
+        if(!frozenSubmission || captured>=frozenCloudCells.size()) {
+            frozenCloudCells.clear();
+            for(const auto& s:pending_cells) if(s.screenCloud) frozenCloudCells.push_back(s);
+            frozenCloudStage=viewportStage;
+            frozenCloudClock=stageClock;
+        }
+        // Cached decorations cannot claim a new sprite with the same tile:
+        // the guest child must still be live, and at least one exact native
+        // slot on the chosen engine must identify this frozen submission.
+        const bool usingFrozen=frozenSubmission && frozenCloudCells.size()>captured;
+        const auto& cloudCells=usingFrozen?frozenCloudCells:pending_cells;
+        auto liveCloud=[](const StageCell& s) {
+            return s.screenCloud>=0x02000000 && s.screenCloud<=0x023ffd80 &&
+                cell_read<uint32_t>(s.screenCloud+0x68)==0x023208b0;
+        };
+        unsigned counts[2]{},matches[2]{};
+        for(const auto& s:cloudCells) {
+            if((usingFrozen && !liveCloud(s)) || !s.screenCloud || !job.vram[s.engine] || !job.oam[s.engine] || !job.palette[s.engine]) continue;
+            const int e=s.engine;
+            ++counts[e];
+            for(int n=0;n<128;++n) {
+                auto word=[&](int offset,bool absolute=false) {
+                    return view16(job.oam[e],absolute?offset:8*n+offset);
+                };
+                // Match exact native geometry, tile and affine matrix.
+                // Never claim an unrelated sprite based on palette alone.
+                if(!spritePass.matches(s,word) || nativeSkip[e][n]) continue;
+                nativeSkip[e][n]=1;
+                ++matches[e];
+            }
+        }
+        if(!counts[0] && !counts[1]) return false;
+        // The guest selects the lower-screen animator for these children.
+        // If scanout straddles an animator handoff, prefer the engine with
+        // actual native matches, then the larger complete captured batch.
+        const int e=matches[1]!=matches[0]?matches[1]>matches[0]:
+                    counts[1]>counts[0];
+        if(!counts[e] || (usingFrozen && !matches[e])) return false;
+        unsigned painted=0;
+        // Screen-space clouds retain their native phase and artwork, but
+        // extending the LCD must not move them in front of actual terrain.
+        // Preserve the sky's priority so native characters, rings, and
+        // projected gameplay effects still win the composition normally.
+        std::vector<uint8_t> cloudPainted(size_t(width)*height);
+        for(const auto& s:cloudCells) {
+            if((usingFrozen && !liveCloud(s)) || !s.screenCloud || s.engine!=e || !job.vram[e] || !job.palette[e]) continue;
+            const int y=height-192+s.y;
+            // Guest screen-space X wraps every 512 pixels. Center the
+            // native reference aperture and retain the original phase.
+            const int phase=s.x+(width-256)/2;
+            for(int row=std::max(0,-y);row<std::min(s.h,height-y);++row) {
+                Pixel line[128];
+                render_obj_line(job.unit[e],e,row,line,s.w,
+                    reinterpret_cast<const uint8_t*>(s.oam),job.palette[e],*job.vram[e],
+                    nullptr,false,-1,0,256,1);
+                for(int x=phase-1024;x<width;x+=512) {
+                    if(x+s.w<=0) continue;
+                    for(int i=std::max(0,-x);i<s.w && x+i<width;++i) {
+                        const auto& p=line[i];
+                        if(!p.valid) continue;
+                        const int at=(y+row)*width+x+i;
+                        const auto layer=layers[at];
+                        if((layer&31)!=2 || p.priority>(layer>>5) || cloudPainted[at]) continue;
+                        Pixel under{};
+                        under.color=world_rgb6(pixels[at]);
+                        under.target=layer&31;
+                        pixels[at]=to_rgb32(compose(job.unit[e],p,under));
+                        cloudPainted[at]=1;
+                        if(!traceOwners.empty()) traceOwners[at]=11;
+                        ++painted;
+                    }
+                }
+            }
+        }
+        static bool audit=[] { return std::getenv("RUSH_CLOUD_AUDIT")!=nullptr; }();
+        if(audit && stageClock%15==0)
+            std::fprintf(stderr,"[cloud-band] tick=%u cells=%u/%u slots=%u/%u engine=%d pixels=%u\n",
+                         stageClock,counts[0],counts[1],matches[0],matches[1],e,painted);
+        return true;
+    }
+
     void extend(const LineJob& job) {
         // Preserve native occlusion on both LCDs. Process A before B
         // so equal-priority copies of one object only blend once.
@@ -2150,6 +2858,7 @@ struct WorldFrame {
         }),cannonExit.end());
         const size_t retired=cannonExit.size();
         order_projected_cells(pending_cells);
+        const bool screenClouds=anchorScreenClouds(job);
         // The two cameras can differ by a few pixels. Extend the entire
         // SwingSky bubble from the LCD nearest its submitted origin.
         int promptEngine=-1,nearestPrompt=INT_MAX;
@@ -2172,6 +2881,7 @@ struct WorldFrame {
         }
         for(int e:{0,1}) for(const auto& s:pending_cells) {
             if(e!=s.engine) continue;
+            if(screenClouds && s.screenCloud) continue;
             if(s.promptDistance>=0 && e!=promptEngine) continue;
             if(drawSurface && surfaceTile(e,s.oam[0],s.oam[1],s.oam[2])) continue;
             if(openingHud && (s.oam[2]&0xfc00)==0x1800) continue;
@@ -2735,6 +3445,19 @@ struct WorldFrame {
     }
 
     void overlay() {
+        // One genuine pillar remains at its submitted native position. The
+        // left extension is behind that closed boundary; the catalogue can
+        // otherwise replay the same stack there. Mask only that extension,
+        // using the current BG1 cloud texture and same horizontal phase.
+        // Keep submitted 3D player/objects and do not cover native gameplay.
+        if(flightPillarEdge>0 && flightSky.size()==size_t(flightPillarEdge)*height) {
+            for(int y=0;y<height;++y) for(int x=0;x<flightPillarEdge;++x) {
+                const int at=y*width+x;
+                if((layers[at]&31)==1) continue;
+                pixels[at]=flightSky[y*flightPillarEdge+x];
+                if(!traceOwners.empty()) traceOwners[at]=0;
+            }
+        }
         finishCraneTips();
         if(openingAlpha) {
             // BG0 already carries the white transition. High-priority stage
@@ -2782,7 +3505,7 @@ struct WorldFrame {
                 if(!traceOwners.empty()) traceOwners[at]=4;
             }
         }
-        if(pauseHud) viewport.drawZoomHint(pixels,viewportArt().pauseFont);
+        if(pauseHud) viewport.drawZoomHint(pixels,viewportArt().pauseFont,manualZoomRows);
         for(const auto& p:openingPixels) {
             pixels[p.at]=to_rgb32(openingAlpha?blend5(0x003f3f3f,p.color,openingAlpha):p.color);
             if(!traceOwners.empty()) traceOwners[p.at]=4;

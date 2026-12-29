@@ -35,6 +35,11 @@ inline void brackets(uint32_t* pixels,int w,int h,int x,int y) {
 // JNI encodes a world frame as a negative value, leaving -1 for stacked LCDs.
 struct WorldViewport {
     static constexpr int minHeight=192, maxHeight=384, maxWidth=896;
+#ifdef _WIN32
+    static constexpr int maxContextHeight=448;
+#else
+    static constexpr int maxContextHeight=maxHeight;
+#endif
     // Ease out from the title card over the white reveal. Both endpoints
     // use the same aspect, including when the requested columns are odd.
     WorldViewport opening(unsigned clock) const {
@@ -60,10 +65,11 @@ struct WorldViewport {
     }
     // Measure vertical coverage in native 192-row screens. Draw at the
     // same resolution as PAUSE before applying the final display shader.
-    void drawZoomHint(uint32_t* pixels,const uint8_t (&font)[12][8]) const {
+    void drawZoomHint(uint32_t* pixels,const uint8_t (&font)[12][8],int manualHeight=0) const {
         if(!font[0][0]) return;
-        const char* label=height==192?"1X":height==240?"1.25X":height==288?"1.5X":
-                          height==336?"1.75X":height==384?"2X":nullptr;
+        const int zoom=manualHeight?manualHeight:height;
+        const char* label=zoom==192?"1X":zoom==240?"1.25X":zoom==288?"1.5X":
+                          zoom==336?"1.75X":zoom==384?"2X":nullptr;
         if(!label) return;
         int length=0;
         for(auto p=label;*p;++p) length+=*p=='.'?4:7;
@@ -96,7 +102,7 @@ struct WorldViewport {
         if(packed<=0) return {};
         WorldViewport view{packed & 1023, packed>>10};
         if(view.width<256 || view.width>maxWidth ||
-           view.height<minHeight || view.height>maxHeight) return {};
+           view.height<minHeight || view.height>maxContextHeight) return {};
         return view;
     }
     int packed() const { return (height<<10)|width; }

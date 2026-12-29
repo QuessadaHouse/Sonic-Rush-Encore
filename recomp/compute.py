@@ -47,7 +47,9 @@ def patch_compute(runner):
     here = Path("recomp").resolve()
     shaders = Path("build/recomp/shaders").resolve()
     if not (shaders / "android_shaders.inc").exists():
-        raise SystemExit("Run wsl python3 recomp/shaders.py first")
+        if __import__("os").environ.get("RUSH_WINDOWS_ONLY") != "1":
+            raise SystemExit("Run wsl python3 recomp/shaders.py first")
+        shaders.mkdir(parents=True, exist_ok=True)
     vendor = runner / "vendor/melonds"
     with (runner / "Rush05Runner.cmake").open("a") as f:
         f.write(f"""
