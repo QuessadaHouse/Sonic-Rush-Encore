@@ -31,6 +31,11 @@ uint32_t nds_vram_read_obj(int engine, uint32_t addr, uint32_t width);
 uint32_t nds_vram_read_bg_extpal(int engine, uint32_t addr, uint32_t width);
 uint32_t nds_vram_read_obj_extpal(int engine, uint32_t addr, uint32_t width);
 
+// The 256-color (512-byte) extended palette holding addr, or null when no
+// single bank backs it and the read functions above must be used.
+const uint8_t* nds_vram_bg_extpal_row(int engine, uint32_t addr);
+const uint8_t* nds_vram_obj_extpal_row(int engine, uint32_t addr);
+
 // Direct physical palette/OAM views for the software renderer. These remain
 // power-gated and are only valid until the next device reset.
 const uint8_t* nds_vram_renderer_palette(int engine);

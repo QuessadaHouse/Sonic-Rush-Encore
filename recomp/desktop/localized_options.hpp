@@ -125,7 +125,16 @@ inline const wchar_t* locale_text(int lang,int key) {
       {L"CD AUDIO",L"CD AUDIO",L"CD AUDIO",L"CD AUDIO",L"CD AUDIO",L"CD AUDIO",L"CD AUDIO"},
       {L"ORIGINAL OR CD AUDIO",L"MUSIQUE ORIGINALE OU CD",L"ORIGINAL ODER CD-AUDIO",L"MUSICA ORIGINALE O CD",L"MÚSICA ORIGINAL O CD",L"オリジナルBGMまたはCD音質",L"TRILHA ORIGINAL OU CD AUDIO"},
       {L"CD AUDIO PACK NOT AVAILABLE",L"PACK AUDIO CD INDISPONIBLE",L"CD-AUDIOPAKET NICHT VERFÜGBAR",L"PACCHETTO AUDIO CD NON DISPONIBILE",L"PAQUETE DE AUDIO CD NO DISPONIBLE",L"CD音源パックがありません",L"PACOTE DE AUDIO CD NÃO DISPONÍVEL"},
-      {L"A TO APPLY AND RESTART",L"A POUR APPLIQUER ET REDÉMARRER",L"A: ÜBERNEHMEN & NEUSTART",L"A PER APPLICARE E RIAVVIARE",L"A PARA APLICAR Y REINICIAR",L"Aで適用して再起動",L"APERTE A PARA APLICAR E REINICIAR"}
+      {L"A TO APPLY AND RESTART",L"A POUR APPLIQUER ET REDÉMARRER",L"A: ÜBERNEHMEN & NEUSTART",L"A PER APPLICARE E RIAVVIARE",L"A PARA APLICAR Y REINICIAR",L"Aで適用して再起動",L"APERTE A PARA APLICAR E REINICIAR"},
+      {L"VOICE LANGUAGE",L"VOIX",L"STIMMEN",L"VOCI",L"VOCES",L"音声言語",L"IDIOMA DE VOZ"},
+      {L"ENGLISH",L"ANGLAIS",L"ENGLISCH",L"INGLESE",L"INGLÉS",L"英語",L"INGLÊS"},
+      {L"JAPANESE",L"JAPONAIS",L"JAPANISCH",L"GIAPPONESE",L"JAPONÉS",L"日本語",L"JAPONÊS"},
+      {L"ENGLISH OR JAPANESE VOICES",L"VOIX ANGLAISES OU JAPONAISES",L"ENGLISCHE ODER JAPANISCHE STIMMEN",L"VOCI INGLESI O GIAPPONESI",L"VOCES INGLESAS O JAPONESAS",L"英語または日本語の音声",L"VOZES EM INGLÊS OU JAPONÊS"},
+      {L"IMPORT JAPANESE ROM FIRST",L"IMPORTER LA ROM JAPONAISE",L"JAPANISCHE ROM IMPORTIEREN",L"IMPORTA LA ROM GIAPPONESE",L"IMPORTAR ROM JAPONESA",L"日本語ROMを先にインポート",L"IMPORTE A ROM JAPONESA"},
+      {L"3D RENDERER",L"RENDU 3D",L"3D-RENDERER",L"RENDER 3D",L"RENDER 3D",L"3D描画",L"RENDER 3D"},
+      {L"HARDWARE",L"MATÉRIEL",L"HARDWARE",L"HARDWARE",L"HARDWARE",L"ハードウェア",L"HARDWARE"},
+      {L"SOFTWARE",L"LOGICIEL",L"SOFTWARE",L"SOFTWARE",L"SOFTWARE",L"ソフトウェア",L"SOFTWARE"},
+      {L"SOFTWARE MAY HELP SLOW GPUS",L"LOGICIEL: PEUT AIDER UN GPU LENT",L"SOFTWARE KANN LANGSAMEN GPUS HELFEN",L"SOFTWARE PUÒ AIDARE LE GPU LENTE",L"SOFTWARE PUEDE AYUDAR A GPU LENTAS",L"低速なGPUではソフトウェアも有効",L"SOFTWARE PODE AJUDAR GPUS LENTAS"},
     };return t[key][lang];
 }
 inline void paint_locale_mask(uint32_t* row,const LocalizedMask& m,int x,int y,uint32_t ink,uint32_t edge) {
@@ -148,6 +157,10 @@ inline void localize_bar(uint32_t* row,int lang,int label,const wchar_t* value,b
 }
 inline const wchar_t* soundtrack_dialog(int lang) {
     static constexpr const wchar_t* prompt[]={L"Apply soundtrack mode and restart to the title? Your save will be kept.",L"Appliquer la musique et revenir au titre ? La sauvegarde sera conservée.",L"Musikmodus übernehmen und neu starten? Der Spielstand bleibt erhalten.",L"Applicare l’audio e tornare al titolo? Il salvataggio sarà conservato.",L"¿Aplicar la música y reiniciar? Se conservará la partida.",L"BGM設定を適用してタイトルに戻りますか？セーブは保持されます。",L"Aplicar a trilha e voltar ao título? Seu save será preservado."};
+    return prompt[lang];
+}
+inline const wchar_t* renderer_dialog(int lang) {
+    static constexpr const wchar_t* prompt[]={L"Apply 3D renderer and restart to the title? Your save will be kept.",L"Appliquer le rendu 3D et revenir au titre ? La sauvegarde sera conservée.",L"3D-Renderer übernehmen und neu starten? Der Spielstand bleibt erhalten.",L"Applicare il render 3D e tornare al titolo? Il salvataggio sarà conservato.",L"¿Aplicar el render 3D y reiniciar? Se conservará la partida.",L"3D描画の設定を適用してタイトルに戻りますか？セーブは保持されます。",L"Aplicar o render 3D e voltar ao título? Seu save será preservado."};
     return prompt[lang];
 }
 inline const wchar_t* locale_dialog(int lang,bool saved) {

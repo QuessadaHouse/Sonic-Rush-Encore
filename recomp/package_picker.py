@@ -24,6 +24,8 @@ SCRIPTS = {
     "desktop/metadata.py": "recomp/desktop/metadata.py",
     "animation.py": "recomp/animation.py",
     "cartridge.py": "recomp/cartridge.py",
+    "jp_voice_import.py": "recomp/jp_voice_import.py",
+    "jp-voice-manifest.json": "recomp/jp-voice-manifest.json",
 }
 ANDROID_PY = {
     "arm64-v8a": ("aarch64", "d842ed92a662e41f8008ad2ec6b0cb36e5872c64f073f5abfce7f8279a1c761c"),
@@ -36,7 +38,7 @@ NOTICES = [Path("LICENSE"), Path("NOTICE.md"), *sorted(Path("licenses").glob("*.
 
 def scripts(archive, prefix="", windows=False):
     for name, source in SCRIPTS.items():
-        if not windows and (name.startswith("desktop/") or name.startswith("encore") or name in {"prepare_local_hd_pack.py", "verified_manifest.json"}):
+        if not windows and (name.startswith("desktop/") or name.startswith("encore") or name in {"prepare_local_hd_pack.py", "verified_manifest.json", "jp_voice_import.py", "jp-voice-manifest.json"}):
             continue
         archive.write(source,prefix+name)
     if windows:
@@ -71,10 +73,10 @@ def windows(play):
     icon = OUT/"encore.ico"
     write_icon(icon)
     run(csc,"/nologo","/platform:x64","/optimize+","/target:winexe",
-        "/r:System.IO.Compression.dll","/r:System.IO.Compression.FileSystem.dll","/r:System.Windows.Forms.dll",
+        "/r:System.IO.Compression.dll","/r:System.IO.Compression.FileSystem.dll","/r:System.Windows.Forms.dll","/r:System.Web.Extensions.dll",
         f"/win32icon:{icon}",
         f"/resource:{payload},payload", f"/resource:{fingerprint},runtime-id",
-        f"/out:{OUT/'SonicRushEncore.exe'}",Path("recomp/windows/RomPicker.cs").resolve(), Path("recomp/windows/RuntimeIntegrity.cs").resolve())
+        f"/out:{OUT/'SonicRushEncore.exe'}",Path("recomp/windows/RomPicker.cs").resolve(), Path("recomp/windows/RuntimeIntegrity.cs").resolve(), Path("recomp/windows/UpdateCheck.cs").resolve())
 
 
 def android_python(stage, abi, armv7_python):

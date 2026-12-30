@@ -1,5 +1,6 @@
 #pragma once
 #include "localized_options.hpp"
+#include "input_mapping.hpp"
 
 namespace desktop {
 struct LanguageSetting {
@@ -30,21 +31,49 @@ struct SoundtrackSetting {
         return fclose(f)==0 && n>0 && MoveFileExA("soundtrack.cfg.tmp","soundtrack.cfg",MOVEFILE_REPLACE_EXISTING);
     }
 };
+struct VoiceSetting {
+    static bool read() {
+        auto f=fopen("voice.cfg","r");if(!f)return false;
+        char v[16]{};int n=fscanf(f,"%15s",v);fclose(f);
+        return n==1&&!strcmp(v,"ja");
+    }
+    static bool write(bool ja) {
+        auto f=fopen("voice.cfg.tmp","w");if(!f)return false;
+        int n=fprintf(f,"%s\n",ja?"ja":"en");
+        return fclose(f)==0&&n>0&&MoveFileExA("voice.cfg.tmp","voice.cfg",MOVEFILE_REPLACE_EXISTING);
+    }
+};
+// The guest's polygon layer: OpenGL 4.3 compute (hardware) or the threaded CPU
+// rasterizer (software). Anything but an explicit "software" keeps hardware.
+struct Renderer3DSetting {
+    static bool read() {
+        auto f=fopen("renderer3d.cfg","r");if(!f)return false;
+        char v[16]{};const int n=fscanf(f,"%15s",v);fclose(f);
+        return n==1 && !strcmp(v,"software");
+    }
+    static bool write(bool software) {
+        auto f=fopen("renderer3d.cfg.tmp","w");if(!f)return false;
+        const int n=fprintf(f,"%s\n",software?"software":"hardware");
+        return fclose(f)==0 && n>0 && MoveFileExA("renderer3d.cfg.tmp","renderer3d.cfg",MOVEFILE_REPLACE_EXISTING);
+    }
+};
 struct Options {
-    enum { LCD, Camera, Zoom, BossZoom, Volume, Stick, Reticle, Language, Soundtrack, Resolution, Backend, Mode, VSync, Buffer, Count };
+    enum { LCD, Camera, Zoom, BossZoom, Volume, Stick, Reticle, Language, Soundtrack, Voice, Controls, Resolution, Backend, Mode, VSync, Buffer, Renderer3D, Count };
     static constexpr int modes[][2]={
 #include "resolutions.inc"
     };
     static constexpr int resolutions=sizeof(modes)/sizeof(modes[0]);
-    static constexpr int counts[]={7,3,5,5,6,3,2,7,2,resolutions,3,3,2,2};
+    static constexpr int counts[]={7,3,5,5,6,3,2,7,2,2,1,resolutions,3,3,2,2,2};
     static constexpr const char* drivers[]={"D3D11","direct3d12","vulkan"};
     enum { Windowed, Borderless, Fullscreen };
     static constexpr int displayBar=resolutions+3+3+2+2;
     static constexpr int desktopSizeBar=displayBar+1, desktopBars=desktopSizeBar+1;
-    bool displayPage=false, consumeBack=false;
+    bool displayPage=false, consumeBack=false,controlsApply=false;
     int volume=5,stick=0,reticle=0;
     int language=LanguageSetting::read(),activeLanguage=language; bool languageApply=false;
     bool soundtrackHD=SoundtrackSetting::read(),activeSoundtrackHD=soundtrackHD,soundtrackAvailable=false,soundtrackApply=false;
+    bool voiceJP=VoiceSetting::read(),activeVoiceJP=voiceJP,voiceAvailable=false,voiceApply=false;
+    bool software3D=Renderer3DSetting::read(),activeSoftware3D=software3D,rendererApply=false;
     static constexpr int commonBars=7+3+5+5+6+3+2;
     int resolution=3,backend=0,mode=Windowed;
     bool vsync=false,triple=false;
@@ -52,7 +81,7 @@ struct Options {
     int steps[Count]{};
     int reveal=32;
     bool selected=false,visible=false,ready=false;
-    std::vector<uint32_t> canvas,android,desktop,languageBars,soundtrackBars;
+    std::vector<uint32_t> canvas,android,desktop,languageBars,soundtrackBars,voiceBars,controlsBars,rendererBars;
     unsigned char font[35*8]{}; std::map<std::string,LocalizedMask> tagMasks;
     static constexpr int height=288,barSize=200*22;
     int columns=0;
@@ -110,14 +139,36 @@ struct Options {
         ready=load("lcd-font.bin",android,commonBars,true) &&
               load("desktop-bars.bin",desktop,desktopBars,false) && load("language-bars.bin",languageBars,LanguageSetting::total,false);
         if(ready) {
+            controlsBars.resize(2*barSize);
+            for(int active=0;active<2;active++){
+                const auto* clean=desktop.data()+(active*desktopBars+resolutions+6)*barSize;
+                auto* dst=controlsBars.data()+active*barSize;
+                std::copy_n(clean,barSize,dst);
+                localize_bar(dst,activeLanguage,7,controlText(activeLanguage,1),active,true,clean);
+                for(int y=5;y<17;y++)for(int x=8;x<102;x++)dst[y*200+x]=clean[y*200+((x<65)?54+(x&1):x)];
+                auto cap=localized_mask(controlText(activeLanguage,0),60,9);
+                paint_locale_mask(dst,cap,8,6,active?0xfff8f8f8:0xffb8d0d8,active?0xff000040:0xff307068);
+            }
+            tagMasks["CONFIGURE CONTROLS"]=localized_mask(controlText(activeLanguage,1),280,9);
             soundtrackBars.resize(4*barSize);
+            voiceBars.resize(4*barSize);
+            rendererBars.resize(4*barSize);
             for(int active=0;active<2;++active) {
                 const auto* clean=desktop.data()+(active*desktopBars+resolutions+6)*barSize;
                 for(int v=0;v<2;++v){auto* dst=soundtrackBars.data()+(active*2+v)*barSize;
                     std::copy_n(clean,barSize,dst);
                     localize_bar(dst,activeLanguage,47,locale_text(activeLanguage,48+v),active,true,clean);
+                    auto* voice=voiceBars.data()+(active*2+v)*barSize;
+                    std::copy_n(clean,barSize,voice);
+                    localize_bar(voice,activeLanguage,53,locale_text(activeLanguage,54+v),active,true,clean);
+                    auto* renderer=rendererBars.data()+(active*2+v)*barSize;
+                    std::copy_n(clean,barSize,renderer);
+                    localize_bar(renderer,activeLanguage,58,locale_text(activeLanguage,59+v),active,true,clean);
                 }
             }
+            tagMasks["ENGLISH OR JAPANESE VOICES"]=localized_mask(locale_text(activeLanguage,56),280,9);
+            tagMasks["IMPORT JAPANESE ROM FIRST"]=localized_mask(locale_text(activeLanguage,57),280,9);
+            tagMasks["SOFTWARE MAY HELP SLOW GPUS"]=localized_mask(locale_text(activeLanguage,61),280,9);
             tagMasks["ORIGINAL OR CD AUDIO"]=localized_mask(locale_text(activeLanguage,50),280,9);
             tagMasks["CD AUDIO PACK NOT AVAILABLE"]=localized_mask(locale_text(activeLanguage,51),280,9);
             tagMasks["A TO APPLY AND RESTART"]=localized_mask(locale_text(activeLanguage,52),280,9);
@@ -200,6 +251,7 @@ struct Options {
             consumeBack=true;
             sound=1;
             cursor=Resolution;
+            software3D=activeSoftware3D;
             notice=0;
         }
         if(consumeBack) return keys&~(2|1|192|48);
@@ -229,9 +281,15 @@ struct Options {
             if(pressed&49) { displayPage=true; sound=0; }
             return keys&~49;
         }
+        if(!displayPage && cursor==Controls) {
+            if(pressed&1) { controlsApply=true;sound=0; }
+            return keys&~49;
+        }
         if(!displayPage && cursor==Soundtrack && (pressed&1)) {
             soundtrackApply=true; sound=0; return keys&~49;
         }
+        if(!displayPage && cursor==Voice && (pressed&1)) {voiceApply=true;sound=0;return keys&~49;}
+        if(displayPage && cursor==Renderer3D && (pressed&1)) {rendererApply=true;sound=0;return keys&~49;}
         if(!displayPage && cursor==Language && (pressed&1)) {
             languageApply=true; sound=0; return keys&~49;
         }
@@ -285,7 +343,7 @@ struct Options {
         visible=ready && option>0;
         selected=visible && (option&1);
         if(!selected) displayPage=false;
-        if(!visible) { language=activeLanguage; soundtrackHD=activeSoundtrackHD; cursor=0; std::fill_n(steps,Count,0); return false; }
+        if(!visible) { language=activeLanguage; soundtrackHD=activeSoundtrackHD; voiceJP=activeVoiceJP; software3D=activeSoftware3D; cursor=0; std::fill_n(steps,Count,0); return false; }
         const auto* src=nds_gpu2d_framebuffer(1);
         const bool entering=option&2;
         if(entering) reveal=0;
@@ -316,7 +374,7 @@ struct Options {
             for(int x=inset;x<10;x++)
                 canvas[(y+1)*columns-10+x]=x<inset+2?0xff000000:0xfffbfbfb;
         }
-        int values[]={lcd,camera,(zoom+4)%5,(bossZoom+4)%5,volume,stick,reticle,language,int(soundtrackHD),resolution,backend,mode,vsync,triple};
+        int values[]={lcd,camera,(zoom+4)%5,(bossZoom+4)%5,volume,stick,reticle,language,int(soundtrackHD),int(voiceJP),0,resolution,backend,mode,vsync,triple,int(software3D)};
         constexpr int slide[]={64,61,58,57,56};
         for(int index=scroll;index<scroll+rows;index++) {
             // Only Player Data has a complete source during the unfold.
@@ -336,10 +394,13 @@ struct Options {
                 for(int n=row<Resolution?0:Resolution;n<row;n++) offset+=counts[n];
                 if(row==Language) offset=language;
                 if(row==Soundtrack) offset=int(soundtrackHD);
+                if(row==Voice) offset=int(voiceJP);
+                if(row==Renderer3D) offset=int(software3D);
+                if(row==Controls) offset=0;
                 if(row==Resolution && !displayPage) offset=displayBar;
                 else if(row==Resolution && mode==Fullscreen) offset=desktopSizeBar;
-                if(active) offset+=row==Language?LanguageSetting::total:row==Soundtrack?2:(row<Resolution?commonBars:desktopBars);
-                bar=(row==Language?languageBars:row==Soundtrack?soundtrackBars:(row<Resolution?android:desktop)).data()+offset*barSize;
+                if(active) offset+=row==Language?LanguageSetting::total:(row==Soundtrack||row==Voice||row==Renderer3D)?2:row==Controls?1:(row<Resolution?commonBars:desktopBars);
+                bar=(row==Language?languageBars:row==Soundtrack?soundtrackBars:row==Voice?voiceBars:row==Controls?controlsBars:row==Renderer3D?rendererBars:(row<Resolution?android:desktop)).data()+offset*barSize;
             }
             if(left>=246) continue;
             const int remaining=std::max(0,12-age);
@@ -370,9 +431,12 @@ struct Options {
         const char* help[]={"CHANGE THE LCD GRID","CHANGE CAMERA FRAMING","SHOW MORE OR LESS TERRAIN","SHOW MORE OF THE BOSS ARENA",
                             "SET THE GAME VOLUME","SET THE ANALOG STICK DEAD ZONE","MARK HOMING ATTACK TARGETS","PRESS A TO APPLY AND RESTART",
                             soundtrackAvailable?(soundtrackHD!=activeSoundtrackHD?"A TO APPLY AND RESTART":"ORIGINAL OR CD AUDIO"):"CD AUDIO PACK NOT AVAILABLE",
+                            voiceAvailable?(voiceJP!=activeVoiceJP?"A TO APPLY AND RESTART":"ENGLISH OR JAPANESE VOICES"):"IMPORT JAPANESE ROM FIRST",
+                            "CONFIGURE CONTROLS",
                             mode==Fullscreen?"FULLSCREEN USES DESKTOP SIZE":"CHANGE WINDOW SIZE",
                             "CHANGE GRAPHICS BACKEND","CHANGE WINDOW MODE",
-                            "SYNC TO THE MONITOR","TRIPLE CAN ADD INPUT DELAY"};
+                            "SYNC TO THE MONITOR","TRIPLE CAN ADD INPUT DELAY",
+                            software3D!=activeSoftware3D?"A TO APPLY AND RESTART":"SOFTWARE MAY HELP SLOW GPUS"};
         if(notice>0) { --notice; tag(height-21,message); }
         else if(selected && !entering) tag(height-21,!displayPage && cursor==Resolution?"OPEN DISPLAY SETTINGS":help[cursor]);
         return true;

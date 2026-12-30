@@ -59,6 +59,9 @@
 #include "coverage_manifest.h"
 #include "title_patches.h"
 #include "rush_ptbr_overlay.hpp"
+#ifdef _WIN32
+#include "rush_jp_voice.hpp"
+#endif
 #include "rush_menu_overlay.hpp"
 #include "rush_controller_qte.hpp"
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
@@ -1794,6 +1797,18 @@ int nds_runner_main(int argc, char** argv) {
             }
         }
     }
+#ifdef _WIN32
+    _putenv_s("RUSH_VOICE_JP_ACTIVE","0");
+    if (const char* requested_voice=std::getenv("RUSH_VOICE_JP")) {
+        if (sonic_profile && std::string(requested_voice)=="1") {
+            std::string error;
+            if(rush_jp_voice::apply(rom,rom_sha1,"voice-jp.rjv",error)){
+                _putenv_s("RUSH_VOICE_JP_ACTIVE","1");
+                std::fprintf(stderr,"[voice] 424 verified Japanese voice references applied\n");
+            } else std::fprintf(stderr,"[voice] English fallback: %s\n",error.c_str());
+        }
+    }
+#endif
     // Only the verified controller-mode SSD data is adjusted in the loaded
     // cartridge copy. Neither the original game.nds nor the save is modified.
     if (sonic_profile) {

@@ -37,3 +37,16 @@ Please report security concerns through GitHub's private vulnerability reporting
 ## Português (Brasil)
 
 A versão 1.0.0 foi recompilada, escaneada e testada pelo responsável pelo projeto. O instalador beta anterior permanece retirado. A suspeita de falso positivo do beta não foi confirmada oficialmente. Não execute a versão antiga, não recupere arquivos em quarentena e não desative a proteção. Se houver novo alerta, interrompa a instalação e informe a versão, a detecção e o hash do arquivo.
+
+## Optional release notifications (Windows)
+
+The launcher may make one direct HTTPS GET to the public GitHub stable-release
+metadata endpoint for QuessadaHouse/Sonic-Rush-Encore per 24 hours. Requests are
+bounded in time and size, do not follow redirects, and use no credentials,
+cookies, proxy authentication, account or persistent device identifier.
+No ROM, save data, controls, audio or paths are transmitted. The returned
+version is parsed; remote-provided URLs and other data are not used.
+Notifications only open the fixed project Releases page after explicit user
+consent. There is no automatic download, installation or execution. Turn off
+checks in Update Notifications or with --updates-off. No networking change is
+made to the Nintendo DS runtime.

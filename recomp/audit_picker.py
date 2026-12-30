@@ -25,7 +25,7 @@ def members(archive):
 
 def check_scripts(archive, prefix="", windows=False):
     for name, source in SCRIPTS.items():
-        if windows or not (name.startswith("desktop/") or name.startswith("encore") or name in {"prepare_local_hd_pack.py", "verified_manifest.json"}):
+        if windows or not (name.startswith("desktop/") or name.startswith("encore") or name in {"prepare_local_hd_pack.py", "verified_manifest.json", "jp_voice_import.py", "jp-voice-manifest.json"}):
             require(archive.read(prefix + name) == Path(source).read_bytes(),
                     f"Unexpected script contents: {name}")
 

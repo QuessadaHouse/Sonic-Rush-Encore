@@ -38,6 +38,7 @@
 !/recomp/android.map
 !/recomp/windows/downloads.json
 !/recomp/encore-localization.json
+!/recomp/jp-voice-manifest.json
 !/recomp/build_armv7_python.sh
 !/tools/
 !/tools/**/
@@ -54,3 +55,15 @@
 /qa-local/
 /.local/
 /dist/
+
+# Local user cartridge-derived Japanese voice overlay
+*.rjv
+voice.cfg
+voice.cfg.tmp
+controls.cfg
+controls.cfg.tmp
+
+# Local update notification preferences and timestamps
+update-notifications.cfg
+update-check.utc
+update-notified.version

@@ -577,6 +577,19 @@ uint32_t nds_vram_read_bg_extpal(int engine, uint32_t addr, uint32_t width) {
 uint32_t nds_vram_read_obj_extpal(int engine, uint32_t addr, uint32_t width) {
     return mapped_read(engine ? g_bobj_ext : g_aobj_ext, addr, width);
 }
+static const uint8_t* extpal_row(uint16_t mask, uint32_t addr) {
+    if (!mask || (mask & (mask - 1u))) return nullptr;
+    const unsigned bank = std::countr_zero(static_cast<unsigned>(mask));
+    if (bank >= 9) return nullptr;
+    return &g_vram[kBankOffset[bank] + (addr & (kBankSize[bank] - 1u) & ~0x1FFu)];
+}
+const uint8_t* nds_vram_bg_extpal_row(int engine, uint32_t addr) {
+    return extpal_row(engine ? g_bbg_ext[(addr >> 13) & 3u]
+                             : g_abg_ext[(addr >> 13) & 3u], addr);
+}
+const uint8_t* nds_vram_obj_extpal_row(int engine, uint32_t addr) {
+    return extpal_row(engine ? g_bobj_ext : g_aobj_ext, addr);
+}
 const uint8_t* nds_vram_renderer_palette(int engine) {
     engine &= 1;
     const uint16_t bit = engine ? 0x0200u : 0x0002u;

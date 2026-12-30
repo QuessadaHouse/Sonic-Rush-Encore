@@ -122,3 +122,24 @@ Review `git status --short`, `git ls-files` and the commit author before pushing
 ## Optional host transport
 
 For development, configure an existing generated runner build directory with CMake using -DRESCREENED_HOST_NETWORK=ON and rebuild the nds_runner target. Use OFF to restore the default. Use the same source, toolchain and ABI as the first configuration. CMake caches this choice. Inspect ninja -C BUILD_DIR -t commands nds_runner for wifi_offline.cpp in the default build and for wifi_net.cpp, Net_Slirp.cpp and libslirp in the opt-in build. Run python -m unittest recomp.test_host_network when changing either path. Recheck both targets after a dependency update.
+
+
+### Windows 1.1.0 performance candidate validation
+
+On a Ryzen 5 5600G, one instrumented Altitude Limit Act 1 glider route
+(645 measured frames per run, 1920x1080, D3D11, compute renderer,
+VSync off, double buffering) compared the prior 1.1 candidate with
+the optimized source. Mean CPU work/frame decreased about 22% with
+normal CPU availability and about 28% with process affinity restricted
+to two logical CPUs. The restricted simulation improved from 47.88 to
+59.69 FPS. Affinity restriction is not equivalent to testing an actual
+lower-end machine or integrated GPU, and these results do not prove
+universal 60 FPS.
+
+Paired regressions of the exact production-style executables (no
+diagnostic instrumentation) matched all 102/102 sampled screenshots
+across EN/PT-BR/JP Special Stage/menu checks and 961/961 PCM hashes in
+a separate English menu-navigation sequence. These are sampled routes,
+not exhaustive all-stage or gameplay-audio coverage. The verified
+local Japanese voice overlay, ROM, save and language settings remained
+unchanged by those comparisons.

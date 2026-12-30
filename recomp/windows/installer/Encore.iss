@@ -11,7 +11,7 @@
   #error OutputPath must be supplied
 #endif
 #define AppName "Sonic Rush Encore"
-#define AppVersion "1.0.1"
+#define AppVersion "1.1.0"
 #define DiscordURL "https://discord.gg/WtcTfzYFkU"
 #define ProjectURL "https://github.com/QuessadaHouse/Sonic-Rush-Encore"
 #define RomSHA "9fb3c797f08fd69d7f52f1266d2f0ab6c37727a3b4e808910d5d5a9599b26986"
@@ -32,15 +32,15 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputPath}
-OutputBaseFilename=SonicRushEncore-Setup-1.0.1
+OutputBaseFilename=SonicRushEncore-Setup-1.1.0
 SetupIconFile={#SourceRoot}\assets\sonic-rush-encore.ico
 UninstallDisplayIcon={app}\SonicRushEncore.ico
-UninstallDisplayName=Sonic Rush Encore 1.0.1
-VersionInfoVersion=1.0.1.0
+UninstallDisplayName=Sonic Rush Encore 1.1.0
+VersionInfoVersion=1.1.0.0
 VersionInfoCompany=Quessada House
 VersionInfoDescription=Sonic Rush Encore Setup
 VersionInfoProductName=Sonic Rush Encore
-VersionInfoProductVersion=1.0.1
+VersionInfoProductVersion=1.1.0
 VersionInfoCopyright=Wesley Quessada / Quessada House; original game and Rescreened credits retained.
 WizardStyle=modern
 WizardSizePercent=120
@@ -62,8 +62,8 @@ english.ProjectTitle=Meet Sonic Rush Encore
 brazilianportuguese.ProjectTitle=Conheça Sonic Rush Encore
 english.ProjectSubtitle=An independent free fan project by Quessada House, based on Rescreened.
 brazilianportuguese.ProjectSubtitle=Projeto de fãs independente e gratuito da Quessada House, baseado no Rescreened.
-english.ProjectDetails=Seven languages (including PT-BR), adaptive camera, controller Special Stages and optional CD music import.
-brazilianportuguese.ProjectDetails=Sete idiomas (incluindo PT-BR), câmera adaptativa, Special Stages no controle e importação opcional de trilha em CD.
+english.ProjectDetails=Seven text languages, adaptive camera, controller Special Stages, optional CD music and Japanese voice import from your own cartridges.
+brazilianportuguese.ProjectDetails=Sete idiomas de texto, câmera adaptativa, Special Stages no controle, trilha em CD e importação opcional das vozes japonesas a partir de suas ROMs.
 english.DiscordButton=Join the Discord community
 brazilianportuguese.DiscordButton=Entrar na comunidade do Discord
 english.RomTitle=Your Sonic Rush cartridge
@@ -80,6 +80,10 @@ english.RomExisting=The destination already contains game.nds with a different h
 brazilianportuguese.RomExisting=A pasta de destino já contém game.nds com outro hash. Escolha outra pasta ou deixe a seleção de ROM em branco. Nenhum arquivo existente será sobrescrito.
 english.RomCopyFailed=ROM copy failed. Encore was installed; select your unchanged original cartridge on the first launch.
 brazilianportuguese.RomCopyFailed=Não foi possível copiar a ROM. O Encore foi instalado; selecione seu dump original na primeira execução.
+english.UpdateSettings=Update Notifications
+brazilianportuguese.UpdateSettings=Avisos de atualização
+english.ImportJapanese=Import Japanese Voices
+brazilianportuguese.ImportJapanese=Importar vozes japonesas
 english.DesktopIcon=Create a desktop shortcut
 brazilianportuguese.DesktopIcon=Criar atalho na área de trabalho
 english.DesktopGroup=Additional shortcuts:
@@ -101,6 +105,10 @@ Source: "{#SourceRoot}\assets\encore-cover.png"; Flags: dontcopy
 [Icons]
 Name: "{group}\Sonic Rush Encore"; Filename: "{app}\SonicRushEncore.exe"; WorkingDir: "{app}"; IconFilename: "{app}\SonicRushEncore.ico"
 Name: "{userdesktop}\Sonic Rush Encore"; Filename: "{app}\SonicRushEncore.exe"; WorkingDir: "{app}"; IconFilename: "{app}\SonicRushEncore.ico"; Tasks: desktopicon
+
+Name: "{group}\{cm:ImportJapanese}"; Filename: "{app}\SonicRushEncore.exe"; Parameters: "--import-jp-voices"; WorkingDir: "{app}"
+
+Name: "{group}\{cm:UpdateSettings}"; Filename: "{app}\SonicRushEncore.exe"; Parameters: "--update-settings"; WorkingDir: "{app}"
 
 [Run]
 Filename: "{app}\SonicRushEncore.exe"; Description: "{cm:Launch}"; Flags: postinstall nowait skipifsilent unchecked; WorkingDir: "{app}"

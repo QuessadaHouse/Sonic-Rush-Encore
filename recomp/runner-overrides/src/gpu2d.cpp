@@ -20,6 +20,8 @@ void android_finish_scanout();
 #include <mutex>
 #include <string>
 #include <thread>
+#include <bit>
+#include <cstddef>
 #include <vector>
 
 #include "gpu3d.h"
@@ -119,7 +121,45 @@ struct Pixel {
     uint8_t hud=0;
     bool managed=false;
     uint8_t slot=0;
+    // Name the tail padding. Otherwise a copy moves 13 bytes through two
+    // overlapping 8-byte loads, which defeats store forwarding on every pixel.
+    uint8_t reserved[3]{};
 };
+static_assert(sizeof(Pixel) == 16 && offsetof(Pixel, target) == 4 &&
+              offsetof(Pixel, priority) == 6 && offsetof(Pixel, order) == 7 &&
+              offsetof(Pixel, valid) == 8 && offsetof(Pixel, alpha5) == 9);
+
+// The same 16 bytes as two register-sized words. The layer resolver moves
+// candidates many times per pixel; doing that through a struct assembled byte
+// by byte on the stack stalls on store forwarding.
+struct PackedPixel {
+    uint64_t low = 0, high = 0;
+    static PackedPixel from(const Pixel& p) {
+        PackedPixel out;
+        std::memcpy(&out, &p, sizeof(out));
+        return out;
+    }
+    Pixel pixel() const {
+        Pixel out;
+        std::memcpy(static_cast<void*>(&out), this, sizeof(out));
+        return out;
+    }
+    PackedPixel with_color(uint32_t color) const {
+        PackedPixel out;
+        out.low = (low & 0xffffffff00000000ull) | color;
+        out.high = high;
+        return out;
+    }
+    uint32_t color() const { return static_cast<uint32_t>(low); }
+    uint8_t target() const { return static_cast<uint8_t>(low >> 32); }
+    // Priority first, then layer order: smaller is nearer the viewer.
+    uint32_t key() const {
+        const uint32_t v = static_cast<uint32_t>(low >> 48);
+        return ((v & 0xffu) << 8) | (v >> 8);
+    }
+};
+static_assert(sizeof(PackedPixel) == sizeof(Pixel) &&
+              std::endian::native == std::endian::little);
 
 std::array<Unit,2> g_unit{};
 using Frame = std::array<uint32_t, 256 * 192>;
@@ -699,6 +739,9 @@ void decode_text_line(const Unit& u, int engine, int bg, int y,
         if (color256) {
             const uint64_t row = bg_view64(vram, engine,
                 line.char_base + ((tile & 0x3FFu) << 6) + (ty << 3));
+            const uint8_t* const colors = !extpal ? palette :
+                nds_vram_bg_extpal_row(engine, (extpal_slot << 13) +
+                    (static_cast<uint32_t>(tile >> 12) << 9));
             for (int k = 0; k < run; ++k) {
                 const uint32_t px = tx + static_cast<uint32_t>(k);
                 const uint32_t sel = hflip ? 7u - px : px;
@@ -706,7 +749,7 @@ void decode_text_line(const Unit& u, int engine, int bg, int y,
                     static_cast<uint8_t>(row >> (sel * 8u));
                 if (!index) { out.color[x + k] = 0u; continue; }
                 uint16_t color;
-                if (extpal) {
+                if (!colors) {
                     color = static_cast<uint16_t>(nds_vram_read_bg_extpal(
                         engine,
                         (extpal_slot << 13) +
@@ -714,7 +757,7 @@ void decode_text_line(const Unit& u, int engine, int bg, int y,
                             (uint32_t{index} << 1),
                         2));
                 } else {
-                    color = view16(palette, uint32_t{index} << 1);
+                    color = view16(colors, uint32_t{index} << 1);
                 }
                 out.color[x + k] = static_cast<uint16_t>(color | 0x8000u);
             }
@@ -946,6 +989,7 @@ void decode_extended_line(const Unit& u, int engine, int bg, int y,
     int64_t scaled_y = int64_t{line_y} * kSonicAffineFraction + step_y * stage_crop;
     const auto sample_column = [&](int x) {
         const int dx = scale_stage ? x * 256 / width : x + first_x;
+        if (mosaic_width == 1) return dx;
         return dx - ((dx % mosaic_width + mosaic_width) % mosaic_width);
     };
     int left_margin_tile = std::numeric_limits<int>::min();
@@ -964,6 +1008,49 @@ void decode_extended_line(const Unit& u, int engine, int bg, int y,
             first_line_delta + (191 - 191 % mosaic_height) * u.pb[affine];
         left_margin_tile = (low + std::max(first_line_delta, last_line_delta)) >> 11;
         right_margin_tile = (high + std::min(first_line_delta, last_line_delta)) >> 11;
+    }
+
+    // An unrotated, unscaled plane without mosaic walks one texel per column.
+    // Decode it a tile at a time; the sampled row is constant for the line.
+    if (!world_map && !stage_layer && !altitude_foreground && !resample && !scale_stage &&
+        mosaic_width == 1 && u.pa[affine] == 256 && u.pc[affine] == 0) {
+        const uint32_t row = static_cast<uint32_t>(line_y);
+        const uint32_t map_row = map_base +
+            ((((row & coordmask) >> 11u) << yshift) << 1u);
+        const uint32_t row_y = (row >> 8u) & 7u;
+        const int end = width - stage_crop;
+        for (int x = stage_crop; x < end;) {
+            const uint32_t column = static_cast<uint32_t>(line_x + (x + first_x) * 256);
+            const uint32_t first = (column >> 8u) & 7u;
+            const int run = std::min<int>(static_cast<int>(8u - first), end - x);
+            // Bits below 11 are never part of the overflow mask, so one test
+            // covers every column of the tile.
+            if ((column | row) & overflowmask) { x += run; continue; }
+            const uint16_t tile = bg_view16(vram, engine,
+                map_row + (((column & coordmask) >> 11u) << 1u));
+            const uint32_t tile_y = (tile & 0x0800u) ? 7u - row_y : row_y;
+            const uint64_t texels = bg_view64(vram, engine,
+                char_base + ((uint32_t{tile} & 0x03ffu) << 6u) + (tile_y << 3u));
+            if (texels) {
+                const uint32_t flip = (tile & 0x0400u) ? 7u : 0u;
+                const uint32_t slot = (static_cast<uint32_t>(bg) << 13u) +
+                    (static_cast<uint32_t>(tile >> 12u) << 9u);
+                const uint8_t* const colors =
+                    extpal ? nds_vram_bg_extpal_row(engine, slot) : palette;
+                for (int k = 0; k < run; ++k) {
+                    const uint32_t texel = (first + static_cast<uint32_t>(k)) ^ flip;
+                    const uint8_t index = static_cast<uint8_t>(texels >> (texel * 8u));
+                    if (!index) continue;
+                    const uint16_t color = colors
+                        ? view16(colors, uint32_t{index} << 1u)
+                        : static_cast<uint16_t>(nds_vram_read_bg_extpal(
+                              engine, slot + (uint32_t{index} << 1u), 2));
+                    out.color[x + k] = static_cast<uint16_t>(color | 0x8000u);
+                }
+            }
+            x += run;
+        }
+        return;
     }
 
     int cached_x = 0, cached_y = 0;
@@ -1041,7 +1128,10 @@ void decode_extended_line(const Unit& u, int engine, int bg, int y,
         }
         if (!index) continue;
         uint16_t color = 0;
-        if (extpal) {
+        const uint8_t* const colors = extpal ? nds_vram_bg_extpal_row(engine,
+            (static_cast<uint32_t>(bg) << 13u) +
+                (static_cast<uint32_t>(tile >> 12u) << 9u)) : palette;
+        if (!colors) {
             color = static_cast<uint16_t>(nds_vram_read_bg_extpal(
                 engine,
                 (static_cast<uint32_t>(bg) << 13u) +
@@ -1049,7 +1139,7 @@ void decode_extended_line(const Unit& u, int engine, int bg, int y,
                     (uint32_t{index} << 1u),
                 2));
         } else {
-            color = view16(palette, uint32_t{index} << 1u);
+            color = view16(colors, uint32_t{index} << 1u);
         }
         // The solid filler tile in this plane otherwise masks the sky and
         // the glider, rings and enemies behind it in the wide compositor.
@@ -1086,6 +1176,28 @@ void put_obj(Pixel* line, int width, int x, const Pixel& p) {
     if (!line[x].valid || p.priority <= line[x].priority) line[x]=p;
 }
 
+// Same rule as put_obj for a sprite whose attributes are constant along the
+// row. Only the color changes, so the template is never rebuilt per pixel.
+inline void put_obj_color(Pixel* line, int width, int x, const Pixel& p, uint32_t color) {
+    if (x < 0 || x >= width) return;
+    Pixel& at = line[x];
+    if (at.valid && p.priority > at.priority) return;
+    std::memcpy(&at, &p, sizeof(Pixel));
+    at.color = color;
+}
+
+// Copy a prebuilt blank row. Filling from a temporary makes the compiler
+// reassemble the temporary for every element.
+inline void clear_pixels(Pixel* out, int count) {
+    static const std::array<Pixel, kMaxAdaptiveWidth> blank{};
+    while (count > 0) {
+        const int n = std::min(count, kMaxAdaptiveWidth);
+        std::memcpy(out, blank.data(), n * sizeof(Pixel));
+        out += n;
+        count -= n;
+    }
+}
+
 static bool moving_map_portrait(const Unit& u) {
     // USA TalkDemo slides an 80px BG2 cell between the LCD edge and
     // its resting pose. Leave stationary portraits and menu BG2 alone.
@@ -1103,8 +1215,8 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
                      uint8_t* obj_window = nullptr, bool expand_affine = false,
                      int boost_margin = -1, int object_origin = 0,
                      int map_right = 256, int slots = 128, Pixel* actors = nullptr, bool pause_hud = false, const uint8_t* managed = nullptr, int results_shift = 0, bool mapControl = false) {
-    std::fill_n(out, out_width, Pixel{});
-    if (actors) std::fill_n(actors, out_width, Pixel{});
+    clear_pixels(out, out_width);
+    if (actors) clear_pixels(actors, out_width);
     if (obj_window) std::fill_n(obj_window, out_width, 0u);
     if (!(u.dispcnt&0x1000u)) return;
     static constexpr int widths[16]={8,16,8,8,16,32,8,8,32,32,16,8,64,64,32,8};
@@ -1112,7 +1224,14 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
     const uint32_t oam_base=0;
     const uint32_t pal_base=0x200u;
     for (int n=slots-1;n>=0;--n) {
-            const uint16_t a0=view16(oam,oam_base+n*8), a1=view16(oam,oam_base+n*8+2), a2=view16(oam,oam_base+n*8+4);
+            const uint16_t a0=view16(oam,oam_base+n*8);
+            // Most of OAM is hidden or on other rows. Reject those first.
+            if ((a0&0x0300u)==0x0200u) continue;
+            {
+                const int tallest=(a0&0x0300u)==0x0300u?128:64;
+                if (((line_y-(a0&0xFF))&0xFF)>=tallest) continue;
+            }
+            const uint16_t a1=view16(oam,oam_base+n*8+2), a2=view16(oam,oam_base+n*8+4);
             if(mapControl && map_corner(a0,a1,a2)) continue;
             if(managed && managed[n]==8) continue;
             const int priority=(a2>>10)&3;
@@ -1233,12 +1352,15 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
                 const bool use_extpal=(u.dispcnt&0x80000000u)!=0u;
                 const uint32_t extpal_base=((a2>>12)&0xFu)<<9;
                 const uint32_t pal16=pal_base+(((a2>>12)&0xFu)<<5);
+                const uint8_t* const colors=!use_extpal ? palette+pal_base :
+                    nds_vram_obj_extpal_row(engine,extpal_base);
                 int dx=output_sx<0?-output_sx:0;
                 const int dx_end=output_sx+bw>out_width
                     ? out_width-output_sx:bw;
                 Pixel p{0,0x10u,alpha,static_cast<uint8_t>(priority),0,true};
                 p.hud=anchor;
                 p.managed=managed && managed[n] && !worldPrompt; p.slot=n;
+                const bool world_actor=actors && !p.hud && !p.managed;
                 while(dx<dx_end){
                     const int px=hflip?w-1-dx:dx;
                     const int tile_left=hflip?(px&7)+1:8-(px&7);
@@ -1251,10 +1373,11 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
                             const uint8_t index=static_cast<uint8_t>(rowbits>>((pxk&7)*8));
                             if(!index)continue;
                             uint16_t color;
-                            if(use_extpal)color=static_cast<uint16_t>(nds_vram_read_obj_extpal(engine,extpal_base+(index<<1),2));
-                            else color=view16(palette,pal_base+(index<<1));
-                            p.color=rgb6(color);
-                            put_obj(out,out_width,output_sx+dx+k,p); if(actors && !p.hud && !p.managed) put_obj(actors,out_width,output_sx+dx+k,p);
+                            if(!colors)color=static_cast<uint16_t>(nds_vram_read_obj_extpal(engine,extpal_base+(index<<1),2));
+                            else std::memcpy(&color,colors+(index<<1),2);
+                            const uint32_t color6=rgb6(color);
+                            put_obj_color(out,out_width,output_sx+dx+k,p,color6);
+                            if(world_actor) put_obj_color(actors,out_width,output_sx+dx+k,p,color6);
                         }
                     }else{
                         const uint32_t addr=(tile_index<<5)+((py&7)<<2)+((px>>3)<<5);
@@ -1263,8 +1386,9 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
                             const int pxk=hflip?px-k:px+k;
                             const uint8_t index=(rowbits>>((pxk&7)*4))&0xFu;
                             if(!index)continue;
-                            p.color=rgb6(view16(palette,pal16+(index<<1)));
-                            put_obj(out,out_width,output_sx+dx+k,p); if(actors && !p.hud && !p.managed) put_obj(actors,out_width,output_sx+dx+k,p);
+                            const uint32_t color6=rgb6(view16(palette,pal16+(index<<1)));
+                            put_obj_color(out,out_width,output_sx+dx+k,p,color6);
+                            if(world_actor) put_obj_color(actors,out_width,output_sx+dx+k,p,color6);
                         }
                     }
                     dx+=run;
@@ -1533,6 +1657,209 @@ uint8_t bg_active_mask(const Unit& u, bool bg0_3d) {
     return mask;
 }
 
+// Hand one native pixel to the expanded world: HUD anchors, sprites and the
+// 3D layer. May replace the color behind a translucent sprite with the scenery.
+inline void resolve_world_actor(int engine, int x, const Unit& u, const Pixel& top,
+                                Pixel& below, uint8_t window_mask, LineScratch& sc) {
+    sc.actor[x]=top.hud ? top.hud : (top.target==16 || top.alpha5 ? 1 : 0);
+    if(sc.projected3D && sc.actor[x]==1) sc.actor[x]=0;
+    // Blend against the visible scenery without changing DS capture.
+    const int at=sc.worldX+x;
+    if (sc.worldRow && unsigned(at)<unsigned(sc.worldWidth)) {
+        auto& background=sc.worldRow[at];
+        if (sc.worldLayers) {
+            Pixel native=top;
+            if(top.hud || top.managed || (sc.projected3D && top.alpha5)) {
+                native=(window_mask&16) ? sc.actors[x] : Pixel{};
+                if(!sc.projected3D && below.alpha5 &&
+                   (!native.valid || below.priority<native.priority)) native=below;
+            }
+            auto& layer=sc.worldLayers[at];
+            if(native.valid && (native.target==16 || native.alpha5) &&
+               native.priority<=(layer>>5)) {
+                Pixel under{};
+                under.color=world_rgb6(background);
+                under.target=layer&31;
+                background=to_rgb32(compose(u,native,under,window_mask&32));
+                layer=(native.priority<<5)|native.target;
+                if(sc.traceOwners) sc.traceOwners[at]=native.target==16 ?
+                    0x80000000u | (engine<<7) | native.slot : 3;
+            }
+            if(sc.actor[x]==1) sc.actor[x]=0;
+        } else if (top.hud) {
+            // The resolved DS texel goes to the new HUD anchor.
+            // Restore the OBJ or polygon underneath at its world position.
+            const auto& p=sc.actors[x];
+            Pixel base=below;
+            base.color=world_rgb6(background);
+            if(p.valid && p.priority<=below.priority) {
+                if(below.alpha5) base=below;
+                background=to_rgb32(compose(u,p,base,window_mask&32));
+            } else if(below.alpha5) {
+                base.target=2;
+                background=to_rgb32(compose(u,below,base,window_mask&32));
+            }
+        } else if(sc.actor[x]==1 && !(below.target&17) && !below.alpha5 &&
+                  !(u.capture&0x80000000u)) {
+            below.color=world_rgb6(background);
+        }
+    }
+}
+
+// ---- Native 256-column resolver --------------------------------------------
+// Equivalent to the general per-pixel loop in compose_line6 for an ordinary DS
+// line: no panorama, no widescreen terrain, no HD layer export, no foreground
+// mask. Layer keys (priority, order) are unique, so the two front layers can be
+// resolved one whole layer at a time, back to front, using byte source ids.
+// Only pixels fronted by an OBJ or the 3D layer need the full Pixel treatment.
+struct NativeLayers {
+    enum : uint8_t { Backdrop = 0, Bg = 1, Model = 5, Object = 6 };
+    alignas(32) uint8_t top[256];
+    alignas(32) uint8_t below[256];
+    alignas(32) uint8_t window[256];
+    alignas(32) uint8_t cover[256];
+    alignas(32) uint8_t object[256];
+};
+
+inline void native_push(NativeLayers& s, uint8_t id) {
+    uint8_t* __restrict top = s.top;
+    uint8_t* __restrict below = s.below;
+    const uint8_t* __restrict cover = s.cover;
+    for (int x = 0; x < 256; ++x) {
+        const uint8_t m = cover[x], t = top[x];
+        below[x] = static_cast<uint8_t>((t & m) | (below[x] & ~m));
+        top[x] = static_cast<uint8_t>((id & m) | (t & ~m));
+    }
+}
+
+inline void native_window_fill(uint8_t* out, uint8_t left, uint8_t right, uint8_t mask) {
+    if (left < right) std::memset(out + left, mask, right - left);
+    else if (left > right) {
+        std::memset(out + left, mask, 256 - left);
+        std::memset(out, mask, right);
+    }
+}
+
+// Paint in reverse precedence: outside, OBJ window, window 1, window 0.
+void native_window_line(const Unit& u, uint8_t y, const uint8_t* obj_window, uint8_t* out) {
+    const uint8_t* const win = u.win;
+    std::memset(out, win[10], 256);
+    if (u.dispcnt & 0x8000u)
+        for (int x = 0; x < 256; ++x) if (obj_window[x]) out[x] = win[11];
+    if ((u.dispcnt & 0x4000u) && nds_gpu2d_window_contains(y, win[7], win[6]))
+        native_window_fill(out, win[3], win[2], win[9]);
+    if ((u.dispcnt & 0x2000u) && nds_gpu2d_window_contains(y, win[5], win[4]))
+        native_window_fill(out, win[1], win[0], win[8]);
+}
+
+void compose_native_pixels(int engine, int y, const Unit& u, const Pixel& backdrop,
+                           const std::array<BgLine, 4>& bg_lines, const int* active_bgs,
+                           size_t bg_count, const Pixel* obj, const uint8_t* obj_window,
+                           const uint32_t* line3d, uint8_t prio3d, uint32_t* out,
+                           LineScratch& sc) {
+    NativeLayers s;
+    const bool windowed = (u.dispcnt & NDS_GPU2D_DISPCNT_WINDOW_ENABLE_MASK) != 0u;
+    if (windowed) native_window_line(u, static_cast<uint8_t>(y), obj_window, s.window);
+    std::memset(s.top, NativeLayers::Backdrop, 256);
+    std::memset(s.below, NativeLayers::Backdrop, 256);
+    unsigned object_priorities = 0;
+    for (int x = 0; x < 256; ++x) {
+        const uint8_t key = obj[x].valid ? obj[x].priority : 0xffu;
+        s.object[x] = key;
+        object_priorities |= 1u << (key & 7u);
+    }
+    const auto clip = [&](uint8_t bit) {
+        if (!windowed) return;
+        for (int x = 0; x < 256; ++x)
+            s.cover[x] &= static_cast<uint8_t>((s.window[x] & bit) ? 0xffu : 0u);
+    };
+    for (int priority = 3; priority >= 0; --priority) {
+        for (size_t i = bg_count; i-- > 0;) {
+            const BgLine& l = bg_lines[i];
+            if (l.prio != priority) continue;
+            const uint16_t* const color = l.color.data();
+            for (int x = 0; x < 256; ++x)
+                s.cover[x] = static_cast<uint8_t>(static_cast<int16_t>(color[x]) >> 15);
+            clip(static_cast<uint8_t>(1u << active_bgs[i]));
+            native_push(s, static_cast<uint8_t>(NativeLayers::Bg + i));
+        }
+        // BG0's slot is the 3D layer whenever line3d is supplied, so it sorts
+        // in front of every other background of the same priority.
+        if (line3d && prio3d == priority) {
+            for (int x = 0; x < 256; ++x)
+                s.cover[x] = static_cast<uint8_t>((line3d[x] & 0x1f000000u) ? 0xffu : 0u);
+            clip(0x01u);
+            native_push(s, NativeLayers::Model);
+        }
+        if (object_priorities & (1u << priority)) {
+            const uint8_t p = static_cast<uint8_t>(priority);
+            for (int x = 0; x < 256; ++x)
+                s.cover[x] = static_cast<uint8_t>(s.object[x] == p ? 0xffu : 0u);
+            clip(0x10u);
+            native_push(s, NativeLayers::Object);
+        }
+    }
+
+    const auto fetch = [&](uint8_t id, int x) -> Pixel {
+        if (id == NativeLayers::Backdrop) return backdrop;
+        if (id == NativeLayers::Object) return obj[x];
+        if (id == NativeLayers::Model) {
+            const uint32_t c = line3d[x];
+            return Pixel{c & 0x003F3F3Fu, 0x01u, 0, prio3d, 1, true,
+                         static_cast<uint8_t>((c >> 24) & 0x1Fu)};
+        }
+        const BgLine& l = bg_lines[id - NativeLayers::Bg];
+        return Pixel{rgb6(static_cast<uint16_t>(l.color[x] & 0x7FFFu)),
+                     l.target, 0, l.prio, l.order, true};
+    };
+    const auto target_of = [&](uint8_t id) -> uint8_t {
+        return id == NativeLayers::Backdrop ? backdrop.target :
+               id == NativeLayers::Object ? 0x10u :
+               id == NativeLayers::Model ? 0x01u : bg_lines[id - NativeLayers::Bg].target;
+    };
+    const unsigned effect = (u.bldcnt >> 6) & 3u;
+    for (int x = 0; x < 256;) {
+        const uint8_t t = s.top[x], b = s.below[x];
+        if (t < NativeLayers::Model) {
+            // Background or backdrop in front: no OBJ/3D ownership, no per-pixel
+            // alpha, so the whole run shares one color effect.
+            const bool effects = !windowed || (s.window[x] & 0x20u);
+            int end = x + 1;
+            if (windowed)
+                while (end < 256 && s.top[end] == t && s.below[end] == b &&
+                       s.window[end] == s.window[x]) ++end;
+            else
+                while (end < 256 && s.top[end] == t && s.below[end] == b) ++end;
+            if (sc.actor) std::memset(sc.actor + x, 0, end - x);
+            if (t == NativeLayers::Backdrop) std::fill(out + x, out + end, backdrop.color);
+            else {
+                const uint16_t* const color = bg_lines[t - NativeLayers::Bg].color.data();
+                for (int n = x; n < end; ++n)
+                    out[n] = rgb6(static_cast<uint16_t>(color[n] & 0x7FFFu));
+            }
+            if (effects && (u.bldcnt & target_of(t))) {
+                if (effect == 1u) {
+                    if (u.bldcnt & (uint16_t(target_of(b)) << 8))
+                        for (int n = x; n < end; ++n)
+                            out[n] = blend(out[n], fetch(b, n).color, u.eva, u.evb);
+                } else if (effect == 2u) {
+                    for (int n = x; n < end; ++n) out[n] = brighten(out[n], u.evy);
+                } else if (effect == 3u) {
+                    for (int n = x; n < end; ++n) out[n] = darken(out[n], u.evy);
+                }
+            }
+            x = end;
+            continue;
+        }
+        const uint8_t window_mask = windowed ? s.window[x] : 0x3Fu;
+        const Pixel top = fetch(t, x);
+        Pixel below = fetch(b, x);
+        if (sc.actor) resolve_world_actor(engine, x, u, top, below, window_mask, sc);
+        out[x] = compose(u, top, below, (window_mask & 0x20u) != 0u);
+        ++x;
+    }
+}
+
 // Composite one scanline into the internal 6-bit format (channels at bits
 // 0-5/8-13/16-21) including the 3D layer when BG0 is redirected to it.
 // This is the general-path twin of the dst-direct fast paths in
@@ -1672,10 +1999,6 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
     }
     const uint8_t prio3d = static_cast<uint8_t>(u.bgcnt[0] & 3u);
     const bool fixed_bg0 = bg_kind(u, 0) == BgKind::Text;
-    auto ahead = [](const Pixel& a, const Pixel& b) {
-        return a.priority < b.priority ||
-               (a.priority == b.priority && a.order < b.order);
-    };
     const NdsGpu2dWindowState window_state{u.dispcnt, u.win};
     const auto ready_ribbon = [](uint16_t pixel) {
         return pixel == 0xfde2u || pixel == 0xfd40u || pixel == 0xff06u;
@@ -1718,6 +2041,12 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
             }
         }
     }
+    if (!scene && !wide && !terrain && !options_front && !reuse_backgrounds && !layers &&
+        !foreground_mask && !sc.command) {
+        compose_native_pixels(engine, y, u, backdrop, bg_lines, active_bgs, bg_count, obj,
+                              obj_window, bg0_3d ? line3d : nullptr, prio3d, out, sc);
+        return;
+    }
     const bool anchor_scene_left = panorama == NdsSonicPanorama::Options ||
                                    panorama == NdsSonicPanorama::MainMenu;
     uint32_t map_tint = 0;
@@ -1753,6 +2082,20 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
         if (left > start && has_sky_reference(left, 1)) sky_left = left;
         if (right < end && has_sky_reference(right - 1, -1)) sky_right = right;
     }
+    PackedPixel bg_template[4];
+    for (size_t i = 0; i < bg_count; ++i)
+        bg_template[i] = PackedPixel::from(Pixel{0, bg_lines[i].target, 0,
+                                                 bg_lines[i].prio, bg_lines[i].order, true});
+    const PackedPixel model_template =
+        PackedPixel::from(Pixel{0, 0x01u, 0, prio3d, 1, true});
+    const PackedPixel native_matte = PackedPixel::from(backdrop);
+    PackedPixel outer_matte = native_matte;
+    if (panorama == NdsSonicPanorama::Panel)
+        outer_matte = native_matte.with_color(rgb6((y & 3) < 2 ? 0x6e83u : 0x76c3u));
+    if (panorama == NdsSonicPanorama::StageReady)
+        outer_matte = native_matte.with_color(0x003f3f3fu);
+    if (panorama == NdsSonicPanorama::Results)
+        outer_matte = native_matte.with_color(rgb6(0x7de2u));
     for (int x = start; x < end; ++x) {
         const int hud_x = x - (anchor_scene_left ? object_origin : overscan);
         const int guest_x = scene ? std::clamp(hud_x, 0, 255) : wide ? x * 256 / width : x;
@@ -1760,19 +2103,14 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
             window_state, static_cast<uint8_t>(guest_x), static_cast<uint8_t>(y),
             obj_window[x] != 0u);
         const bool outside = hud_x < 0 || hud_x >= 256;
-        Pixel matte = backdrop;
-        if (panorama == NdsSonicPanorama::Panel && outside)
-            matte.color = rgb6((y & 3) < 2 ? 0x6e83u : 0x76c3u);
-        if (panorama == NdsSonicPanorama::StageReady && outside)
-            matte.color = 0x003f3f3fu;
-        if (panorama == NdsSonicPanorama::Results && outside)
-            matte.color = rgb6(0x7de2u);
         const int side = hud_x >= 256 ? 1 : 0;
-        Pixel top = matte, below = matte;
-        auto push = [&](const Pixel& p) {
-            if (ahead(p, top)) { below = top; top = p; }
-            else if (ahead(p, below)) { below = p; }
+        PackedPixel front = outside ? outer_matte : native_matte, behind = front;
+        auto push_packed = [&](const PackedPixel& p) {
+            const uint32_t key = p.key();
+            if (key < front.key()) { behind = front; front = p; }
+            else if (key < behind.key()) { behind = p; }
         };
+        auto push = [&](const Pixel& p) { push_packed(PackedPixel::from(p)); };
         for (size_t i = 0; i < bg_count; ++i) {
             const int bg = active_bgs[i];
             int column = span[i] ? x : scene || (bg == 0 && fixed_bg0) ? hud_x : guest_x;
@@ -1820,8 +2158,7 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
                 }
             }
             if (!(c & 0x8000u)) continue;
-            push(Pixel{rgb6(static_cast<uint16_t>(c & 0x7FFFu)),
-                       l.target, 0, l.prio, l.order, true});
+            push_packed(bg_template[i].with_color(rgb6(static_cast<uint16_t>(c & 0x7FFFu))));
         }
         // Some menu transitions park entire buttons in negative OBJ
         // coordinates. A wider viewport must not reveal those hidden buttons.
@@ -1858,6 +2195,7 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
                 return flags | p.target | (uint32_t{p.alpha} << 8) |
                        (uint32_t{p.priority} << 16) | (uint32_t{p.order} << 24);
             };
+            const Pixel top = front.pixel(), below = behind.pixel();
             layers->top[offset] = top.color;
             layers->top[offset + 1] = meta(top);
             layers->below[offset] = below.color;
@@ -1871,57 +2209,18 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
             // alpha 0 = fully transparent; the layer competes at BG0's
             // priority and order (melonDS DrawBG_3D).
             if (a3) {
-                Pixel model{c3 & 0x003F3F3Fu, 0x01u, 0, prio3d, 1, true, a3};
-                if (panorama==NdsSonicPanorama::WorldMap && !engine && top.target==16 && a3==31) {
-                    below=top;
-                    top=model;
-                } else push(model);
+                PackedPixel model = model_template.with_color(c3 & 0x003F3F3Fu);
+                model.high |= uint64_t{a3} << 8;
+                if (panorama==NdsSonicPanorama::WorldMap && !engine && front.target()==16 && a3==31) {
+                    behind=front;
+                    front=model;
+                } else push_packed(model);
             }
         }
+        const Pixel top = front.pixel();
+        Pixel below = behind.pixel();
         if (sc.actor && width==256) {
-            sc.actor[x]=top.hud ? top.hud : (top.target==16 || top.alpha5 ? 1 : 0);
-            if(sc.projected3D && sc.actor[x]==1) sc.actor[x]=0;
-            // Blend against the visible scenery without changing DS capture.
-            const int at=sc.worldX+x;
-            if (sc.worldRow && unsigned(at)<unsigned(sc.worldWidth)) {
-                auto& background=sc.worldRow[at];
-                if (sc.worldLayers) {
-                    Pixel native=top;
-                    if(top.hud || top.managed || (sc.projected3D && top.alpha5)) {
-                        native=(window_mask&16) ? sc.actors[x] : Pixel{};
-                        if(!sc.projected3D && below.alpha5 &&
-                           (!native.valid || below.priority<native.priority)) native=below;
-                    }
-                    auto& layer=sc.worldLayers[at];
-                    if(native.valid && (native.target==16 || native.alpha5) &&
-                       native.priority<=(layer>>5)) {
-                        Pixel under{};
-                        under.color=world_rgb6(background);
-                        under.target=layer&31;
-                        background=to_rgb32(compose(u,native,under,window_mask&32));
-                        layer=(native.priority<<5)|native.target;
-                        if(sc.traceOwners) sc.traceOwners[at]=native.target==16 ?
-                            0x80000000u | (engine<<7) | native.slot : 3;
-                    }
-                    if(sc.actor[x]==1) sc.actor[x]=0;
-                } else if (top.hud) {
-                    // The resolved DS texel goes to the new HUD anchor.
-                    // Restore the OBJ or polygon underneath at its world position.
-                    const auto& p=sc.actors[x];
-                    Pixel base=below;
-                    base.color=world_rgb6(background);
-                    if(p.valid && p.priority<=below.priority) {
-                        if(below.alpha5) base=below;
-                        background=to_rgb32(compose(u,p,base,window_mask&32));
-                    } else if(below.alpha5) {
-                        base.target=2;
-                        background=to_rgb32(compose(u,below,base,window_mask&32));
-                    }
-                } else if(sc.actor[x]==1 && !(below.target&17) && !below.alpha5 &&
-                          !(u.capture&0x80000000u)) {
-                    below.color=world_rgb6(background);
-                }
-            }
+            resolve_world_actor(engine, x, u, top, below, window_mask, sc);
         }
         if (sc.command) {
             android_effect(sc.command+x, sc.aux+x, u, top, below, window_mask & 0x20u);
@@ -2055,6 +2354,18 @@ void stage_capture(const Unit& u, int line, uint32_t width,
     }
 }
 
+// Master brightness and expansion to the host pixel. Selecting the mode once
+// leaves plain loops that the compiler can vectorize.
+void present_line6(uint32_t* __restrict dst, const uint32_t* __restrict src, int count,
+                   uint32_t mode, uint32_t strength) {
+    if (mode == 1u)
+        for (int x = 0; x < count; ++x) dst[x] = to_rgb32(brighten(src[x], strength, 0u));
+    else if (mode == 2u)
+        for (int x = 0; x < count; ++x) dst[x] = to_rgb32(darken(src[x], strength, 15u));
+    else
+        for (int x = 0; x < count; ++x) dst[x] = to_rgb32(src[x]);
+}
+
 // True when this engine's line render takes the general (melonDS
 // DrawScanline) path rather than one of the dst-direct fast paths. Shared by
 // the render and by the latch, which must decide whether to fetch the 3D line
@@ -2176,8 +2487,7 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
         if (mode == 0u) {
             std::fill_n(dst, 256, 0xFFFFFFFFu);
         } else if (mode == 1u) {
-            for (int x = 0; x < 256; ++x)
-                dst[x] = to_rgb32(bright(comp6[x]));
+            present_line6(dst, comp6.data(), 256, mbmode, mb);
         } else if (mode == 2u) {
             const uint32_t bank=(u.dispcnt>>18)&3u;
             const uint32_t base=0x06800000u+(bank<<17)+(y*256u)*2u;
@@ -2299,10 +2609,6 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
                                   : lut[backdrop15];
         return;
     }
-    auto ahead = [](const Pixel& a, const Pixel& b) {
-        return a.priority < b.priority ||
-               (a.priority == b.priority && a.order < b.order);
-    };
     // With no color-effect mode, no second-target layers, and no master
     // brightness, only the front pixel matters. Firmware uses this state for
     // most menu scanlines; avoid maintaining a second candidate and running
@@ -2334,35 +2640,10 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
         return;
     }
     if (profiling()) ++sc.text_lines[engine][bg_count];
-    for(int x=0;x<256;++x){
-        Pixel top=backdrop, below=backdrop;
-        bool have_top = false;
-        for (size_t i = 0; i < bg_count; ++i) {
-            const uint16_t c = bg_lines[i].color[x];
-            if (!(c & 0x8000u)) continue;
-            const BgLine& l = bg_lines[i];
-            const Pixel pixel{rgb6(static_cast<uint16_t>(c & 0x7FFFu)),
-                              l.target, 0, l.prio, l.order, true};
-            if (!have_top) {
-                top = pixel;
-                have_top = true;
-            } else {
-                below = pixel;
-                break;
-            }
-        }
-        if (obj[x].valid) {
-            if (ahead(obj[x], top)) {
-                below=top;
-                top=obj[x];
-            } else if (ahead(obj[x], below)) {
-                below=obj[x];
-            }
-        }
-        uint32_t c=compose(u,top,below);
-        if(mbmode==1)c=brighten(c,mb,0u);else if(mbmode==2)c=darken(c,mb,15u);
-        dst[x]=to_rgb32(c);
-    }
+    // Windows are disabled on this path, so the layer index is only a label.
+    compose_native_pixels(engine, y, u, backdrop, bg_lines, active_bgs, bg_count,
+                          obj.data(), nullptr, nullptr, 0, sc.comp6.data(), sc);
+    present_line6(dst, sc.comp6.data(), 256, mbmode, mb);
 }
 
 bool enabled(int engine){return (nds_powercontrol9()&(engine?0x0200u:0x0002u))!=0;}

@@ -33,10 +33,13 @@
 #include "display.hpp"
 #include "sound.hpp"
 #include "modern.hpp"
+#include "input_mapping.hpp"
 #include "options.hpp"
+#include "rush_jp_voice.hpp"
 #include "mouse.hpp"
 #include "special_pad_v3.hpp"
 #include "special_trick_badge.hpp"
+#include "special_intro_labels.hpp"
 #include "special_retry.hpp"
 #include "retry_menu_sound.hpp"
 
@@ -99,11 +102,14 @@ void cycleZoom() {
 }
 bool quit=false, paced=false;
 bool restartLanguage=false;
+desktop::ControlMapping inputMapping;
+bool controlsRequested=false,controlsWaitRelease=false;
+constexpr UINT controlsMenuId=0x1200;
 HWND window;
 desktop::SpecialMouse specialMouse;
 desktop::SpecialPadV2 specialPad;
 desktop::SpecialIntroTap specialIntro;
-int specialStickX=0;unsigned specialDigital=0;bool specialHasGamepad=false;
+int specialStickX=0;unsigned specialDigital=0;bool specialHasGamepad=false,specialPlaystation=false;
 static bool specialControlsEnabled() {
     if(std::getenv("RUSH_SPECIAL_TOUCH_ONLY"))return false;
     auto* f=fopen("special-controls.cfg","r");if(!f)return true;
@@ -159,7 +165,9 @@ unsigned replayInput(unsigned frame) {
 
 LRESULT CALLBACK messages(HWND h, UINT msg, WPARAM key, LPARAM data) {
     if(msg==WM_CLOSE) { quit=true; return 0; }
+    if(msg==WM_SYSCOMMAND && (key&0xfff0)==controlsMenuId){controlsRequested=true;return 0;}
     if(msg==WM_KEYDOWN && !(data & (1<<30))) {
+        if(key==VK_F1) controlsRequested=true;
         if(key==VK_F2) lcdMode=(lcdMode+1)%7;
         if(key==VK_F3) framing=(framing+1)%3;
         if(key==VK_F4) cycleZoom();
@@ -230,29 +238,56 @@ LRESULT CALLBACK messages(HWND h, UINT msg, WPARAM key, LPARAM data) {
 }
 
 unsigned buttons(int stick) {
-    constexpr int keyboard[]={'Z','X',VK_BACK,VK_RETURN,VK_RIGHT,VK_LEFT,VK_UP,VK_DOWN,'W','Q','A','S'};
-    unsigned result=0;
-    for(int i=0;i<12;++i) if(GetAsyncKeyState(keyboard[i])&0x8000) result|=1<<i;
-    specialStickX=0;specialDigital=result;specialHasGamepad=false;
+    unsigned result=inputMapping.keyboardMask([](int k){return (GetAsyncKeyState(k)&0x8000)!=0;});
+    const bool keyboardActive=result!=0;
+    specialStickX=0;specialDigital=result;specialHasGamepad=false;specialPlaystation=false;
     static auto next=Clock::now();
     static desktop::Controller controller;
-    XINPUT_STATE state{};
+    static desktop::SDLGamepad sdl;
+    static bool usingSDL=false,wasLeft=false,wasRight=false,previouslyConnected=false,preferPad=true;
+    static int oldTrigger=0;
+    desktop::PadState pad{};
+    bool connected=false;
     if(Clock::now()>=next) {
-        if(controller.read(XInputGetState,state)) {
-            const auto& pad=state.Gamepad;
-            constexpr WORD masks[]={XINPUT_GAMEPAD_A,XINPUT_GAMEPAD_B,XINPUT_GAMEPAD_BACK,XINPUT_GAMEPAD_START,
-                XINPUT_GAMEPAD_DPAD_RIGHT,XINPUT_GAMEPAD_DPAD_LEFT,XINPUT_GAMEPAD_DPAD_UP,XINPUT_GAMEPAD_DPAD_DOWN,
-                XINPUT_GAMEPAD_RIGHT_SHOULDER,XINPUT_GAMEPAD_LEFT_SHOULDER,XINPUT_GAMEPAD_X,XINPUT_GAMEPAD_Y};
-            for(int i=0;i<12;++i) if(pad.wButtons&masks[i]) result|=1<<i;
-            specialStickX=pad.sThumbLX;specialDigital=result;specialHasGamepad=true;
-            result=controller.directions(result,pad.sThumbLX,pad.sThumbLY,stick);
-            if(pad.wButtons&~controller.last&XINPUT_GAMEPAD_LEFT_THUMB) framing=(framing+1)%3;
-            if(pad.wButtons&~controller.last&XINPUT_GAMEPAD_RIGHT_THUMB) cycleZoom();
-            int step=(pad.bRightTrigger>128)-(pad.bLeftTrigger>128);
-            if(step && !controller.trigger) lcdMode=(lcdMode+step+7)%7;
-            controller.trigger=step;
-            controller.last=pad.wButtons;
-        } else next=Clock::now()+std::chrono::seconds(1);
+        if(usingSDL) {
+            connected=sdl.poll(pad);
+            if(!connected){usingSDL=false;wasLeft=wasRight=false;oldTrigger=0;}
+        }
+        if(!connected) {
+            XINPUT_STATE state{};
+            if(controller.read(XInputGetState,state)) {
+                const auto& raw=state.Gamepad;
+                constexpr WORD masks[]={XINPUT_GAMEPAD_A,XINPUT_GAMEPAD_B,XINPUT_GAMEPAD_BACK,XINPUT_GAMEPAD_START,
+                    XINPUT_GAMEPAD_DPAD_RIGHT,XINPUT_GAMEPAD_DPAD_LEFT,XINPUT_GAMEPAD_DPAD_UP,XINPUT_GAMEPAD_DPAD_DOWN,
+                    XINPUT_GAMEPAD_RIGHT_SHOULDER,XINPUT_GAMEPAD_LEFT_SHOULDER,XINPUT_GAMEPAD_X,XINPUT_GAMEPAD_Y};
+                for(unsigned i=0;i<12;i++)if(raw.wButtons&masks[i])pad.physical|=1u<<i;
+                pad.x=raw.sThumbLX;pad.y=raw.sThumbLY;
+                pad.leftStick=(raw.wButtons&XINPUT_GAMEPAD_LEFT_THUMB)!=0;
+                pad.rightStick=(raw.wButtons&XINPUT_GAMEPAD_RIGHT_THUMB)!=0;
+                pad.trigger=(raw.bRightTrigger>128)-(raw.bLeftTrigger>128);
+                connected=true;
+            } else if(sdl.poll(pad)) {connected=true;usingSDL=true;}
+        }
+        if(connected) {
+            result|=inputMapping.padMask(pad.physical);
+            if(!previouslyConnected)preferPad=true;
+            previouslyConnected=true;
+            if(keyboardActive)preferPad=false;
+            if(pad.physical||std::abs(pad.x)>15000||std::abs(pad.y)>15000)preferPad=true;
+            specialStickX=pad.x;specialDigital=result;specialHasGamepad=preferPad;specialPlaystation=pad.ps;
+            result=controller.directions(result,pad.x,pad.y,stick);
+            if(!controlsWaitRelease) {
+                if(pad.leftStick&&!wasLeft)framing=(framing+1)%3;
+                if(pad.rightStick&&!wasRight)cycleZoom();
+                if(pad.trigger&&!oldTrigger)lcdMode=(lcdMode+pad.trigger+7)%7;
+            }
+            oldTrigger=pad.trigger;wasLeft=pad.leftStick;wasRight=pad.rightStick;
+        } else {next=Clock::now()+std::chrono::seconds(1);wasLeft=wasRight=false;oldTrigger=0;previouslyConnected=false;}
+    }
+    if(controlsWaitRelease){
+        if(!result&&!pad.leftStick&&!pad.rightStick&&!pad.trigger) controlsWaitRelease=false;
+        specialDigital=0;specialStickX=0;
+        return 0;
     }
     return result;
 }
@@ -319,6 +354,7 @@ void present(const uint32_t* image,int cols,int rows,int w,int h) {
 int android_frontend() {
     SetProcessDPIAware();
     desktop::Options options;
+    inputMapping.read();
     OptionsExit exitPage;
     bool menuProbe=replay.empty() && getenv("RUSH_OPTIONS_TEST")!=nullptr;
     const bool headlessMenu=menuProbe && getenv("RUSH_MENU_HEADLESS");
@@ -368,6 +404,11 @@ int android_frontend() {
                          CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,
                          nullptr,nullptr,wc.hInstance,nullptr);
     if(!window) return 1;
+    if(auto sys=GetSystemMenu(window,FALSE)){
+        AppendMenuW(sys,MF_SEPARATOR,0,nullptr);
+        std::wstring title=desktop::controlText(options.activeLanguage,0);title+=L" (F1)";
+        AppendMenuW(sys,MF_STRING,controlsMenuId,title.c_str());
+    }
     if(replay.empty() && !options.fit(window)) {
         // A handheld work area can be smaller than every framed preset.
         options.mode=desktop::Options::Fullscreen;
@@ -380,16 +421,26 @@ int android_frontend() {
     nds_gpu2d_set_threaded(false,3);
     const bool perfLog=getenv("RUSH_PERF_LOG")!=nullptr;
     double perfEmu=0,perfCompose=0,perfPresent=0,perfWork=0,perfMax=0;
+    // The 3D readback blocks inside the emulation window. Report it apart, so
+    // a slow GPU is not mistaken for a slow CPU.
+    uint64_t perfGpuLast=0;double perfGpu=0,perfGpuMax=0;
     unsigned perfCount=0,perfOverBudget=0;
     bool ordered=false;
     auto view=std::make_unique<SingleScreen>();
     std::vector<uint32_t> pauseFrame;
-    if(!getenv("NDS_3D_RENDERER")) nds_gpu3d_set_renderer_preference(NdsGpu3dRendererPolicy::Auto);
+    // Hardware keeps the automatic policy, including its fallback when the
+    // driver has no OpenGL 4.3. NDS_3D_RENDERER still overrides either choice.
+    if(!getenv("NDS_3D_RENDERER")) nds_gpu3d_set_renderer_preference(
+        options.activeSoftware3D?NdsGpu3dRendererPolicy::Soft:NdsGpu3dRendererPolicy::Auto);
+    fprintf(stderr,"[renderer3d] setting=%s\n",options.activeSoftware3D?"software":"hardware");
     if(!nds_compute_host_start()) return 5;
     struct ComputeScope { ~ComputeScope() { nds_compute_host_stop(); } } compute;
     fprintf(stderr,"polygons=%s\n",nds_compute_host_active()?"compute":"soft");
     // Validate the user's local pack once. The ROM cue fingerprint is also checked at playback.
     options.soundtrackAvailable=rush_hd_ost_pack_present();
+    options.voiceAvailable=rush_jp_voice::available();
+    const char* voice_active=getenv("RUSH_VOICE_JP_ACTIVE");
+    options.voiceJP=options.activeVoiceJP=voice_active&&!strcmp(voice_active,"1");
     // Vanilla does not decode/load the external tracks. Validate the pack only when selected.
     const bool useHQ=options.soundtrackHD&&options.soundtrackAvailable&&rush_hd_ost_available()&&rush_hd_ost_set_hq_output(true);
     if(options.soundtrackHD&&!useHQ)options.soundtrackAvailable=false;
@@ -443,6 +494,10 @@ int android_frontend() {
             case O::Stick: options.stick=(options.stick+delta+3)%3; break;
             case O::Reticle: options.reticle^=1; break;
             case O::Language: options.language=(options.language+delta+desktop::LanguageSetting::total)%desktop::LanguageSetting::total; return;
+            case O::Voice:
+                if(!options.voiceAvailable){options.warn("IMPORT JAPANESE ROM FIRST");return;}
+                options.voiceJP=!options.voiceJP;return;
+            case O::Renderer3D: options.software3D=!options.software3D;return;
             case O::Soundtrack:
                 if(!options.soundtrackAvailable) {options.warn("CD AUDIO PACK NOT AVAILABLE");return;}
                 options.soundtrackHD=!options.soundtrackHD;return;
@@ -487,6 +542,7 @@ int android_frontend() {
     const bool captureResults=!replay.empty() && !paced && getenv("RUSH_RESULTS_CAPTURE");
     const bool interactiveMouse=!menuProbe && replay.empty();
     std::vector<uint32_t> specialBadge;
+    desktop::SpecialIntroLabels specialIntroLabels;
     bool leaving=false;
     unsigned resultsStart=0;
     auto deadline=Clock::now();
@@ -643,6 +699,17 @@ int android_frontend() {
         }
         int delta=0;
         keys=options.input(keys,delta);
+        if(options.controlsApply||controlsRequested) {
+            options.controlsApply=false;controlsRequested=false;
+            if(!menuProbe&&!headlessSweep&&!cutsceneSelftest&&replay.empty()&&!cutsceneId&&!cutsceneSession) {
+                audio.pause();fallback.reset();cancelSpecialContact();
+                specialPad.reset();specialIntro.reset();nds_set_key_mask(4095);nds_set_touch(128,96,false);
+                desktop::ControlDialog(inputMapping,options.activeLanguage).show(window);
+                controlsWaitRelease=true;options.previous=0;
+                deadline=Clock::now();continue;
+            }
+            if(menuProbe)fprintf(stderr,"[controls] configuration requested\n");
+        }
         if(options.languageApply) {
             options.languageApply=false;
             if(options.language!=options.activeLanguage) {
@@ -656,6 +723,35 @@ int android_frontend() {
                     }
                     options.warn("CANNOT SAVE SETTINGS");
                 }
+            }
+        }
+        if(options.voiceApply) {
+            options.voiceApply=false;
+            if(options.voiceJP!=options.activeVoiceJP) {
+                if(options.voiceJP&&!rush_jp_voice::available()) {
+                    options.warn("IMPORT JAPANESE ROM FIRST");options.voiceJP=false;options.voiceAvailable=false;
+                } else {
+                    const bool confirm=menuProbe || MessageBoxW(window,L"Apply voice language and restart to the title? Your save will be kept.",desktop::locale_text(options.activeLanguage,53),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES;
+                    if(confirm) {
+                        if(desktop::VoiceSetting::write(options.voiceJP)) {
+                            fprintf(stderr,"[voice] persisted %s; requesting normal restart\n",options.voiceJP?"ja":"en");
+                            restartLanguage=!menuProbe;quit=true;break;
+                        } else options.warn("CANNOT SAVE SETTINGS");
+                    } else options.voiceJP=options.activeVoiceJP;
+                }
+            }
+        }
+        if(options.rendererApply) {
+            options.rendererApply=false;
+            if(options.software3D!=options.activeSoftware3D) {
+                const bool confirm=menuProbe || MessageBoxW(window,desktop::renderer_dialog(options.activeLanguage),desktop::locale_text(options.activeLanguage,58),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES;
+                if(confirm) {
+                    if(desktop::Renderer3DSetting::write(options.software3D)) {
+                        fprintf(stderr,"[renderer3d] persisted %s; requesting normal restart\n",options.software3D?"software":"hardware");
+                        restartLanguage=!menuProbe;quit=true;break;
+                    }
+                    options.warn("CANNOT SAVE SETTINGS");
+                } else options.software3D=options.activeSoftware3D;
             }
         }
         if(options.soundtrackApply) {
@@ -815,6 +911,20 @@ int android_frontend() {
             menu=true;
             pixels=exitPage.frame.data(); width=exitPage.width; height=exitPage.height;
         }
+        if(scene==SonicScene::SpecialStageIntro && menu && !leaving && !options.visible) {
+            const bool usePad=menuProbe||specialHasGamepad;
+            const auto names=inputMapping.badgeNames(!usePad,specialPlaystation);
+            std::wstring confirm=names[0];
+            if(usePad&&specialPlaystation) {
+                switch(inputMapping.pad[0]) {
+                    case 0:confirm=L"\u00d7";break;
+                    case 1:confirm=L"\u25cb";break;
+                    case 10:confirm=L"\u25a1";break;
+                    case 11:confirm=L"\u25b3";break;
+                }
+            }
+            pixels=specialIntroLabels.draw(pixels,width,height,options.activeLanguage,confirm,specialPadEnabled,nds_gpu2d_menu_foreground());
+        } else specialIntroLabels.reset();
         if(menuProbe && (headlessMenu ? (i%60==0) : i>=1000 && (captureStage || i%10==0 || (captureSelection && scene==SonicScene::CharacterSelect)))) {
             fprintf(stderr,"option frame=%u scene=%d native=%d selected=%d row=%d client=%dx%d api=%d\n",
                 i,int(scene),option,options.selected,options.cursor,w,h,options.backend);
@@ -847,7 +957,7 @@ int android_frontend() {
            !options.visible && !leaving && !stage_pause_active() && !specialMouse.holding() && !specialPad.pointerActive()) {
             const auto special=desktop::specialView(sonic_arm9_word);
             if(special.trick.active)
-                pixels=desktop::trickBadge(pixels,width,height,special.trick,specialBadge,!specialHasGamepad);
+                pixels=desktop::trickBadge(pixels,width,height,special.trick,specialBadge,!specialHasGamepad,inputMapping.badgeNames(!specialHasGamepad,specialPlaystation));
         }
         if(retryEnabled&&!options.visible&&!leaving) {
             const auto specialScene=view->guestScene();
@@ -916,12 +1026,17 @@ int android_frontend() {
             perfEmu+=ms(perfStart,perfAfterEmu);
             perfCompose+=ms(perfAfterEmu,perfBeforePresent);
             perfPresent+=ms(perfBeforePresent,t);
+            NdsGpu3dProfile gpu3d{};
+            nds_gpu3d_profile(&gpu3d);
+            const double gpuWait=double(gpu3d.compute_readback_ns-perfGpuLast)/1e6;
+            perfGpuLast=gpu3d.compute_readback_ns;
+            perfGpu+=gpuWait;perfGpuMax=std::max(perfGpuMax,gpuWait);
             const double work=ms(perfStart,t);
             perfWork+=work;perfMax=std::max(perfMax,work);
             ++perfCount;perfOverBudget+=work>16.74;
             if(perfCount==120){
-                fprintf(stderr,"[perf] frame=%u scene=%d frames=%u emulation_ms=%.3f audio_composition_ms=%.3f present_ms=%.3f work_ms=%.3f max_ms=%.3f over16_74=%u\n",i,int(scene),perfCount,perfEmu/perfCount,perfCompose/perfCount,perfPresent/perfCount,perfWork/perfCount,perfMax,perfOverBudget);
-                perfEmu=perfCompose=perfPresent=perfWork=perfMax=0;perfCount=perfOverBudget=0;
+                fprintf(stderr,"[perf] frame=%u scene=%d frames=%u emulation_ms=%.3f audio_composition_ms=%.3f present_ms=%.3f work_ms=%.3f max_ms=%.3f over16_74=%u gpu_wait_ms=%.3f gpu_wait_max_ms=%.3f\n",i,int(scene),perfCount,perfEmu/perfCount,perfCompose/perfCount,perfPresent/perfCount,perfWork/perfCount,perfMax,perfOverBudget,perfGpu/perfCount,perfGpuMax);
+                perfEmu=perfCompose=perfPresent=perfWork=perfMax=perfGpu=perfGpuMax=0;perfCount=perfOverBudget=0;
             }
         }
         if(captureIntro && i==1610) break;
@@ -1039,6 +1154,7 @@ int main(int argc,char** argv) {
     _putenv_s("RUSH_GAME_LANGUAGE",portuguese?"en":desktop::LanguageSetting::codes[selectedLanguage]);
     // The local bank is supplied by the owner. No overlay in original languages.
     _putenv_s("RUSH_PTBR_ARCHIVE",portuguese?"talk_m_eng.ptbr.bb":"");
+    _putenv_s("RUSH_VOICE_JP",desktop::VoiceSetting::read()?"1":"0");
     paced=getenv("RUSH_PACED")!=nullptr;
     freopen("desktop.log","w",stderr);
     setvbuf(stderr,nullptr,_IONBF,0);

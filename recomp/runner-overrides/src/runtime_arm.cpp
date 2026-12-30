@@ -145,12 +145,20 @@ CpuCtx g_ctx[2];
 // union for dependency closures and reject anything larger rather than run
 // without active-code invalidation.
 struct StaticExecutionGuard {
-    const NdsStaticValidation* validation = nullptr;
-    uint32_t page_addr[4] = {};
-    uint32_t generation[4] = {};
-    const uint32_t* generation_ptr[4] = {};
-    uint32_t page_count = 0u;
-    bool invalidated = false;
+    const NdsStaticValidation* validation;
+    // Entries at or above page_count are never read. A guard is built for
+    // every dispatch, so do not clear them.
+    uint32_t page_addr[4];
+    uint32_t generation[4];
+    const uint32_t* generation_ptr[4];
+    uint32_t page_count;
+    bool invalidated;
+    StaticExecutionGuard() { reset(); }
+    void reset() {
+        validation = nullptr;
+        page_count = 0u;
+        invalidated = false;
+    }
 };
 StaticExecutionGuard* g_static_guard = nullptr;
 
@@ -254,18 +262,20 @@ void append_json_string(std::string& out, const char* text) {
 
 constexpr uint32_t kDispatchCacheSize = 65536u;
 struct alignas(64) CachedStaticLookup {
+    // Everything an immutable-bank hit reads shares the first cache line.
     uint32_t pc = 0u;
-    uint32_t page_addr[4]{};
-    uint32_t generation[4]{};
-    const uint32_t* generation_ptr[4]{};
+    uint8_t page_count = 0u;
+    uint8_t thumb = 0u;
+    uint8_t occupied = 0u;
     void (*fn)(void) = nullptr;
     const NdsStaticValidation* validation = nullptr;
     uint32_t live_bank_serial = 0u;
     uint32_t dispatch_epoch = 0u;
-    uint8_t page_count = 0u;
-    uint8_t thumb = 0u;
-    uint8_t occupied = 0u;
+    uint32_t page_addr[4]{};
+    uint32_t generation[4]{};
+    const uint32_t* generation_ptr[4]{};
 };
+static_assert(offsetof(CachedStaticLookup, generation_ptr) == 64u);
 static_assert(sizeof(CachedStaticLookup) == 128u);
 std::array<std::array<CachedStaticLookup, kDispatchCacheSize>, 2>
     g_dispatch_cache{};
@@ -560,7 +570,7 @@ const CachedStaticLookup* lookup_static_cached(const CpuCtx& c, uint32_t pc,
 
 bool arm_static_guard(const NdsStaticValidation* validation,
                       StaticExecutionGuard& guard) {
-    guard = {};
+    guard.reset();
     if (!validation) return true;
     guard.validation = validation;
     auto add_page = [&](uint32_t page) {
@@ -573,6 +583,7 @@ bool arm_static_guard(const NdsStaticValidation* validation,
         // Main RAM's generation storage is stable for a runtime instance.
         // Keep the exact counter used by the dispatch cache so every nested
         // static return does not resolve the same virtual page again.
+        guard.generation_ptr[i] = nullptr;
         if (page - 0x02000000u < 0x01000000u && g_busf_main.gen) {
             const uint32_t offset = page & g_busf_main.mask;
             guard.generation_ptr[i] =
@@ -601,7 +612,7 @@ bool arm_static_guard(const NdsStaticValidation* validation,
 
 bool cached_static_guard(const CachedStaticLookup& cached,
                          StaticExecutionGuard& guard) {
-    guard = {};
+    guard.reset();
     if (!cached.validation) return true;
     // lookup_static_cached() just proved this exact slot live using these
     // generation values. Copy that validated snapshot into the active guard

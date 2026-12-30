@@ -3264,9 +3264,11 @@ void nds_tick_timers(int cpu, unsigned long long cpu_cycles) {
                 ticks = carry;
             } else {
                 T.accum += delta;
-                uint32_t pre = kPrescaler[T.ctrl & 3u];
-                ticks = T.accum / pre;
-                T.accum %= pre;
+                // Every prescaler is a power of two (kPrescaler).
+                static constexpr uint8_t shift[4] = {0, 6, 8, 10};
+                const unsigned s = shift[T.ctrl & 3u];
+                ticks = T.accum >> s;
+                T.accum &= (1ull << s) - 1ull;
             }
             carry = 0;
             if (ticks == 0) continue;

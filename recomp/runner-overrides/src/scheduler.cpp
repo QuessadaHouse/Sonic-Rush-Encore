@@ -95,11 +95,18 @@ uint64_t next_scheduled_event_time() {
     // so deadline N is floor(N*33513982/32768), starting at N=1 (1022).
     constexpr uint64_t kRtcNumerator = 33513982u;
     constexpr uint64_t kRtcDenominator = 32768u;
-    uint64_t rtc_n = (g_sys_timestamp * kRtcDenominator) / kRtcNumerator + 1u;
-    uint64_t rtc = (rtc_n * kRtcNumerator) / kRtcDenominator;
-    while (rtc <= g_sys_timestamp) {
-        ++rtc_n;
+    // One RTC period spans about sixteen rounds. Keep its deadline while the
+    // timestamp stays between where it was derived and the deadline itself; a
+    // reset or a restored state moves the clock outside that range.
+    static uint64_t rtc_from = 1u, rtc = 0u;
+    if (g_sys_timestamp < rtc_from || g_sys_timestamp >= rtc) {
+        uint64_t rtc_n = (g_sys_timestamp * kRtcDenominator) / kRtcNumerator + 1u;
         rtc = (rtc_n * kRtcNumerator) / kRtcDenominator;
+        while (rtc <= g_sys_timestamp) {
+            ++rtc_n;
+            rtc = (rtc_n * kRtcNumerator) / kRtcDenominator;
+        }
+        rtc_from = g_sys_timestamp;
     }
     // NDS_SYNTH_EVENT_US (diagnostic, env-gated, default off): an extra
     // no-op deadline every N microseconds. It exists to measure the pure

@@ -13,9 +13,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Quessada House")]
 [assembly: AssemblyProduct("Sonic Rush Encore")]
 [assembly: AssemblyCopyright("Encore contributions by Wesley Quessada / Quessada House (2026); upstream and original game rights retained by their respective owners. See NOTICE.md.")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
-[assembly: AssemblyInformationalVersion("1.0.1")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 
 static class RomPicker {
     static readonly string Home = AppDomain.CurrentDomain.BaseDirectory;
@@ -109,10 +109,13 @@ static class RomPicker {
         }
         File.Copy(Path.Combine(runtime,"game.toml"),Path.Combine(Home,"game.toml"),true);
         if (setupOnly) return;
+        Version version=Assembly.GetExecutingAssembly().GetName().Version;
+        var updates=UpdateCheck.Start(Home,new Version(version.Major,version.Minor,version.Build));
         using (var game = Process.Start(new ProcessStartInfo {
             FileName = Path.Combine(runtime, "RushRuntime.exe"), WorkingDirectory = Home,
             Arguments = "game.nds", UseShellExecute = false
         })) game.WaitForExit();
+        updates.NotifyAfterGame();
     }
 
     static void ImportCd(string album, string ffmpeg) {
@@ -145,20 +148,54 @@ static class RomPicker {
         }
     }
 
+    static void ImportJapanese(string source, bool quiet) {
+        string rom = Path.Combine(Home,"game.nds");
+        if(!ValidRom(rom)) throw new IOException("Import your own USA revision 0 ROM first.");
+        string id;
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("runtime-id"))
+        using(var reader=new StreamReader(stream)) id=reader.ReadToEnd().Trim();
+        if(source==null) {
+            using(var dialog=new OpenFileDialog { Title="Choose your own original Japanese Sonic Rush ROM", Filter="Nintendo DS ROM (*.nds)|*.nds" }) {
+                if(dialog.ShowDialog()!=DialogResult.OK)return;
+                source=dialog.FileName;
+            }
+        }
+        string runtime=Unpack(id);
+        var setup=new ProcessStartInfo {
+            FileName=Path.Combine(runtime,"python","python.exe"),
+            Arguments="-I -B \"jp_voice_import.py\" \""+rom+"\" \""+source+"\" \""+Home.TrimEnd(Path.DirectorySeparatorChar)+"\"",
+            WorkingDirectory=Path.Combine(runtime,"scripts"),CreateNoWindow=true,UseShellExecute=false,
+            RedirectStandardOutput=true
+        };
+        using(var worker=Process.Start(setup)) {
+            string report=worker.StandardOutput.ReadToEnd();worker.WaitForExit();
+            if(worker.ExitCode!=0)throw new IOException("Japanese voice import failed: use the original Japanese ROM. Your game and save have not been changed.");
+            if(!quiet)MessageBox.Show(report,Title);
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
+#if ENCORE_UPDATE_TEST
+        if(args.Length==1 && args[0]=="--test-update-check") return UpdateCheckTests.Run(Home);
+#endif
         Application.EnableVisualStyles();
         // Keep one writer for this portable folder and its save.
         try {
             using (File.Open(Path.Combine(Home,".encore.lock"), FileMode.OpenOrCreate,
                              FileAccess.Write,FileShare.None))
                 {
-                    if (args.Length > 0 && args[0] == "--import-cd") ImportCd(args.Length > 1 ? Path.GetFullPath(args[1]) : null, args.Length > 2 ? Path.GetFullPath(args[2]) : null);
+                    if(args.Length==1 && args[0]=="--update-settings") UpdateCheck.ShowSettings(Home);
+                    else if(args.Length==1 && (args[0]=="--updates-on" || args[0]=="--updates-off")) UpdateCheck.SetEnabled(Home,args[0]=="--updates-on");
+                    else if (args.Length > 0 && args[0] == "--import-cd") ImportCd(args.Length > 1 ? Path.GetFullPath(args[1]) : null, args.Length > 2 ? Path.GetFullPath(args[2]) : null);
+                    else if(args.Length>0 && args[0]=="--import-jp-voices") ImportJapanese(args.Length>1?Path.GetFullPath(args[1]):null, args.Length==3 && args[2]=="--quiet");
                     else Play(args.Length == 0 ? null : Path.GetFullPath(args[0]), args.Length == 2 && args[1] == "--setup-only");
                 }
             return 0;
         } catch (Exception error) {
-            MessageBox.Show(error.Message,Title,MessageBoxButtons.OK,MessageBoxIcon.Error);
+            if(args.Length==3 && args[0]=="--import-jp-voices" && args[2]=="--quiet")
+                Console.Error.WriteLine(error.Message);
+            else MessageBox.Show(error.Message,Title,MessageBoxButtons.OK,MessageBoxIcon.Error);
             return 1;
         }
     }
