@@ -13,9 +13,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Quessada House")]
 [assembly: AssemblyProduct("Sonic Rush Encore")]
 [assembly: AssemblyCopyright("Encore contributions by Wesley Quessada / Quessada House (2026); upstream and original game rights retained by their respective owners. See NOTICE.md.")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0-dev")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyInformationalVersion("1.0.1")]
 
 static class RomPicker {
     static readonly string Home = AppDomain.CurrentDomain.BaseDirectory;
@@ -96,7 +96,7 @@ static class RomPicker {
             string target = Path.GetDirectoryName(cachedRom);
             var setup = new ProcessStartInfo {
                 FileName = Path.Combine(runtime, "python", "python.exe"),
-                Arguments = "-I \"runtime_art.py\" \"" + rom + "\" \"" + target + "\" --windows",
+                Arguments = "-I -B \"runtime_art.py\" \"" + rom + "\" \"" + target + "\" --windows",
                 WorkingDirectory = Path.Combine(runtime, "scripts"), CreateNoWindow = true,
                 UseShellExecute = false, RedirectStandardError = true
             };
@@ -135,7 +135,7 @@ static class RomPicker {
             }
         }
         var setup = new ProcessStartInfo { FileName = Path.Combine(runtime, "python", "python.exe"),
-            Arguments = "-I \"prepare_local_hd_pack.py\" \"" + album + "\" \"" + Home.TrimEnd(Path.DirectorySeparatorChar) + "\" --ffmpeg \"" + ffmpeg + "\"",
+            Arguments = "-I -B \"prepare_local_hd_pack.py\" \"" + album + "\" \"" + Home.TrimEnd(Path.DirectorySeparatorChar) + "\" --ffmpeg \"" + ffmpeg + "\"",
             WorkingDirectory = Path.Combine(runtime, "scripts"), CreateNoWindow = true, UseShellExecute = false,
             RedirectStandardOutput = true };
         using (var worker = Process.Start(setup)) {

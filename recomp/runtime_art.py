@@ -4,6 +4,10 @@ from pathlib import Path
 import sys
 import tempfile
 
+# The packaged runtime is verified byte for byte on every launch.
+# Do not write Python bytecode into its immutable cache.
+sys.dont_write_bytecode = True
+
 if __package__:
     from .viewport_art import Rom, build
 else:

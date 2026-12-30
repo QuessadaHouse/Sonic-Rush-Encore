@@ -11,7 +11,7 @@
   #error OutputPath must be supplied
 #endif
 #define AppName "Sonic Rush Encore"
-#define AppVersion "1.0.0"
+#define AppVersion "1.0.1"
 #define DiscordURL "https://discord.gg/WtcTfzYFkU"
 #define ProjectURL "https://github.com/QuessadaHouse/Sonic-Rush-Encore"
 #define RomSHA "9fb3c797f08fd69d7f52f1266d2f0ab6c37727a3b4e808910d5d5a9599b26986"
@@ -32,15 +32,15 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputPath}
-OutputBaseFilename=SonicRushEncore-Setup-1.0.0
+OutputBaseFilename=SonicRushEncore-Setup-1.0.1
 SetupIconFile={#SourceRoot}\assets\sonic-rush-encore.ico
 UninstallDisplayIcon={app}\SonicRushEncore.ico
-UninstallDisplayName=Sonic Rush Encore 1.0
-VersionInfoVersion=1.0.0.0
+UninstallDisplayName=Sonic Rush Encore 1.0.1
+VersionInfoVersion=1.0.1.0
 VersionInfoCompany=Quessada House
 VersionInfoDescription=Sonic Rush Encore Setup
 VersionInfoProductName=Sonic Rush Encore
-VersionInfoProductVersion=1.0.0
+VersionInfoProductVersion=1.0.1
 VersionInfoCopyright=Wesley Quessada / Quessada House; original game and Rescreened credits retained.
 WizardStyle=modern
 WizardSizePercent=120

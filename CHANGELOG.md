@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.1 - Windows launcher hotfix
+
+- Prevent Python bytecode cache creation during local ROM and CD-audio import, which could cause an integrity error on relaunch.
+- New runtime fingerprint keeps the previous cache separate; no saves are removed.
+- Retain strict runtime integrity verification.
+
 ## v1.0.0-beta.1 – first public Windows beta (2026-12-29)
 
 - Independent name, launcher and icon; upstream Rescreened authorship and history retained.
