@@ -77,7 +77,9 @@ Xbox-compatible controllers continue using XInput. SDL3 Gamepad is available as 
 
 ### Optional Japanese voices (Windows)
 
-Import your own unmodified Sonic Rush USA revision 0 cartridge first, then
+During Windows setup, choose your own verified USA revision 0 ROM, then optionally choose your original Japanese ROM. Select **Skip Japanese voices** to keep your existing audio setting. Selecting the Japanese ROM during setup imports its voice samples locally and enables Japanese voices automatically.
+
+If you skipped that step, import your own unmodified Sonic Rush USA revision 0 cartridge first, then
 use **Import Japanese Voices** from the Start menu (or run
 `SonicRushEncore.exe --import-jp-voices`) and select your own original
 Japanese-region cartridge dump. The local importer validates both complete

@@ -5,6 +5,7 @@
 - Follow the native Extra Zone battle screen rather than retaining the previous DS screen during the character handoff.
 - Extend the Extra Zone arena and follow the boss during the vertical transition; adapt the HUD, ring visibility, team attack, results and farewell to the expanded view.
 - Protect regular boss battles from selecting their status LCD when the native status panel can be identified unambiguously.
+- Optional Japanese ROM page in the Windows installer: import original Japanese voice samples during setup or skip and retain your existing voice settings.
 - Preserve manual screen selection, original gameplay, and existing saves. No new super-form or mod features are included.
 - Clarify the AI-assisted development credit for Encore itself.
 
