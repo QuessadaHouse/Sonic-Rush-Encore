@@ -13,9 +13,9 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Quessada House")]
 [assembly: AssemblyProduct("Sonic Rush Encore")]
 [assembly: AssemblyCopyright("Encore contributions by Wesley Quessada / Quessada House (2026); upstream and original game rights retained by their respective owners. See NOTICE.md.")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.1")]
 
 static class RomPicker {
     static readonly string Home = AppDomain.CurrentDomain.BaseDirectory;

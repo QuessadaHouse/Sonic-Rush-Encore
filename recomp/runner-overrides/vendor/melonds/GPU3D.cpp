@@ -988,9 +988,68 @@ bool ClipCoordsEqual(Vertex* a, Vertex* b)
            a->Position[3] == b->Position[3];
 }
 
+// Verified materials in the USA pre-score team attack only. Characters,
+// their entrance aura and the native-width white strike envelope need the
+// authored horizontal reveal aperture even when the boss and sky are wide.
+static bool ExtraTeamApertureMaterial(u32 attr,u32 tex,u32 pal) noexcept
+{
+    const u32 id=(attr>>24)&0x3fu;
+    if (id==0x20u && attr==0x201f0087u) {
+        return (tex==0x0e401200u && pal==9u) || (tex==0x12401e00u && pal==15u) ||
+               (tex==0x0e401600u && pal==11u) || (tex==0x0e401a00u && pal==13u) ||
+               (tex==0x0db01100u && pal==8u);
+    }
+    if (id==0x30u || id==0x31u || id==0x38u || id==0x39u) {
+        return (tex==0x0e400000u && pal==1u) || (tex==0x2e400500u && pal==3u) ||
+               (tex==0x0e400900u && pal==5u) || (tex==0x0e400d00u && pal==6u) ||
+               (tex==0x0db00400u && pal==0u);
+    }
+    return (tex==0x59b29c00u && pal==0x1du && id==1u && (attr&0xffffu)==0xc0u) ||
+           (tex==0x05c08000u && (pal==0x11u || pal==0x15u) && (id==4u || id==5u)) ||
+           (tex==0x1a309e00u && (pal==0x28u || pal==0x29u) && (id==9u || id==10u));
+}
+
+// This exact sky is a flat repeat-S 256x256 quad. Enlarge its real mesh only
+// horizontally and extrapolate U with the original slope. Rebase both U
+// coordinates by the same full repeat period (16 fractional UV units/pixel)
+// so signed-16 wrap cannot interpolate across an unintended long interval.
+static void ExtendExtraTeamSky(Vertex* v,int n) noexcept
+{
+    if(n!=4) return;
+    const s32 w=v[0].Position[3]; if(w<=0) return;
+    s32 left=v[0].Position[0],right=left;
+    for(int i=1;i<n;++i) {
+        if(v[i].Position[3]!=w) return;
+        left=std::min(left,v[i].Position[0]); right=std::max(right,v[i].Position[0]);
+    }
+    if(left>=right || (left<=-w && right>=w)) return;
+    int ul=0,ur=0,lc=0,rc=0;
+    for(int i=0;i<n;++i) {
+        const int u=v[i].TexCoords[0];
+        if(v[i].Position[0]==left) { if(lc && u!=ul) return; ul=u; ++lc; }
+        else if(v[i].Position[0]==right) { if(rc && u!=ur) return; ur=u; ++rc; }
+        else return;
+    }
+    const int delta=ur-ul;
+    if(lc!=2 || rc!=2 || delta<=0 || delta>4096) return;
+    const s32 newLeft=std::min(left,-w),newRight=std::max(right,w);
+    const int base=ul%4096;
+    const auto uAt=[&](s32 x) { return base+int((s64(x-left)*delta)/(right-left)); };
+    const int uLeft=uAt(newLeft),uRight=uAt(newRight);
+    if(uLeft < -32768 || uLeft > 32767 || uRight < -32768 || uRight > 32767) return;
+    for(int i=0;i<n;++i) {
+        const bool atLeft=v[i].Position[0]==left;
+        v[i].Position[0]=atLeft?newLeft:newRight;
+        v[i].TexCoords[0]=s16(atLeft?uLeft:uRight);
+    }
+}
+
 void GPU3D::SubmitPolygon() noexcept
 {
     Vertex clippedvertices[10];
+    const bool nativeTeamAperture=RenderWidth>256 && !GuestWideProjection &&
+        Viewport[0]==0 && Viewport[4]==256 && Viewport[5]==192 &&
+        ExtraTeamApertureMaterial(CurPolygonAttr,TexParam,TexPalette) && nds_gpu2d_sonic_extra_team_attack();
     Vertex* reusedvertices[2];
     int clipstart = 0;
     int lastpolyverts = 0;
@@ -1058,7 +1117,7 @@ void GPU3D::SubmitPolygon() noexcept
     // this requires two original vertices shared with the previous polygon, and that
     // the two polygons be of the same type
 
-    if (PolygonMode >= 2 && LastStripPolygon)
+    if (PolygonMode >= 2 && LastStripPolygon && !nativeTeamAperture)
     {
         int id0, id1;
         if (PolygonMode == 2)
@@ -1156,6 +1215,17 @@ void GPU3D::SubmitPolygon() noexcept
     if (margins::active && !Viewport[0] && !Viewport[3] && Viewport[4]==256 && Viewport[5]==192)
         border::capture(*this,clippedvertices,nverts,CurPolygonAttr,TexParam,TexPalette,FlushAttributes,facingview);
     nverts = ClipPolygon<true>(*this, clippedvertices, nverts, clipstart);
+    if (nativeTeamAperture) {
+        // These original vertices were kept in the DS clip space. After
+        // authentic clipping, restore native pixel scale in the wide viewport.
+        for(int i=0;i<nverts;++i)
+            clippedvertices[i].Position[0]=s32(s64(clippedvertices[i].Position[0])*256/RenderWidth);
+    } else if (RenderWidth>256 && !GuestWideProjection && Viewport[0]==0 &&
+               Viewport[4]==256 && Viewport[5]==192 && clipstart==0 &&
+               CurPolygonAttr==0x001f0080u && TexParam==0x52d34000u && TexPalette==0x2cu &&
+               nds_gpu2d_sonic_extra_team_attack()) {
+        ExtendExtraTeamSky(clippedvertices,nverts);
+    }
     if (nverts == 0)
     {
         LastStripPolygon = NULL;
@@ -1501,8 +1571,11 @@ void GPU3D::SubmitVertex() noexcept
     // Fit that mesh to the wider view and preserve the model's projection.
     const bool fit_ascent_glow = RenderWidth > 256 && CurPolygonAttr == 0x001f00c0u &&
         TexParam == 0x1ad00800u && TexPalette == 0u && nds_gpu2d_sonic_boss_transition();
+    const bool nativeTeamAperture=RenderWidth>256 && !GuestWideProjection &&
+        Viewport[0]==0 && Viewport[4]==256 && Viewport[5]==192 &&
+        ExtraTeamApertureMaterial(CurPolygonAttr,TexParam,TexPalette) && nds_gpu2d_sonic_extra_team_attack();
     vertextrans->Position[0] = ExpandClipX(vertextrans->Position[0], RenderWidth,
-        GuestWideProjection || fit_special_sky || fit_ascent_glow,
+        GuestWideProjection || fit_special_sky || fit_ascent_glow || nativeTeamAperture,
         Viewport[0] == 0 && Viewport[4] == 256);
 
     // this probably shouldn't be.

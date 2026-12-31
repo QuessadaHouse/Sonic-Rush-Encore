@@ -1214,7 +1214,7 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
                      const NdsVramRendererView& vram,
                      uint8_t* obj_window = nullptr, bool expand_affine = false,
                      int boost_margin = -1, int object_origin = 0,
-                     int map_right = 256, int slots = 128, Pixel* actors = nullptr, bool pause_hud = false, const uint8_t* managed = nullptr, int results_shift = 0, bool mapControl = false) {
+                     int map_right = 256, int slots = 128, Pixel* actors = nullptr, bool pause_hud = false, const uint8_t* managed = nullptr, int results_shift = 0, bool mapControl = false, bool extraHud = false, int extraHudMargin = 0) {
     clear_pixels(out, out_width);
     if (actors) clear_pixels(actors, out_width);
     if (obj_window) std::fill_n(obj_window, out_width, 0u);
@@ -1247,7 +1247,13 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
             const int raw_x = a1 & 511;
             // Map artwork can use coordinates past the old right edge.
             // A wrapped negative coordinate still represents the left edge.
-            const int sx = raw_x < map_right ? raw_x : raw_x - 512;
+            // Extra ring BAC cells are 16x16, normal OBJ, priority/palette zero;
+            // only the two native ring animators own tiles 0 and 2 here.
+            const bool extra_world_ring = extraHud && engine == 0 && !affine &&
+                !(a0 & 0xff00u) && w == 16 && h == 16 && (a2 == 0u || a2 == 2u);
+            const int extra_right = 256 + std::max(0, (out_width - 256) / 2 - extraHudMargin + 4);
+            const int right = extra_world_ring ? std::max(map_right, extra_right) : map_right;
+            const int sx = raw_x < right ? raw_x : raw_x - 512;
             // The Boost HUD uses normal tiles and a double-size affine pulse.
             // Its palette and tile layout distinguish it from world objects.
             // Pause and results can submit other objects before the HUD.
@@ -1262,6 +1268,20 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
             const bool hud_counter = hud_palette && hud_x >= -12 && hud_x <= 63 &&
                 (hud_y <= 15 || (hud_y >= 162 && hud_y <= 191));
             const bool left_hud = hud_meter || hud_counter;
+            // Extra Zone native OBJ HUD uses palette 1 for ring cells and
+            // the life digit, palette 2 for Sonic/Blaze life art and x.
+            // Keep the timer at the center and do not anchor world objects.
+            // Positions/shapes recorded in both Extra combat checkpoint OAMs.
+            const int pal = a2 >> 12;
+            const bool extra_ring = pal==1 && hud_y>=2 && hud_y<=8 &&
+                ((w==32 && h==32 && hud_x==-4) ||
+                 (w==64 && h==32 && hud_x==11) ||
+                 (w==16 && h==16 && hud_x>=18 && hud_x<=54));
+            const bool extra_life = (pal==2 && w==32 && h==32 && hud_x==1 && hud_y==170) ||
+                (pal==2 && w==16 && h==16 && hud_x==20 && hud_y==176) ||
+                (pal==1 && w==16 && h==16 && hud_x>=30 && hud_x<=50 && hud_y==176);
+            const bool extra_left_hud = extraHud && priority==0 && !(a0&0x2000u) &&
+                (extra_ring || extra_life);
             // Classify whole sprites before clipping or affine expansion.
             uint8_t anchor=0;
             const bool worldPrompt=managed && managed[n]==5;
@@ -1288,6 +1308,8 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
             int output_bw = bw;
             if (object_origin) {
                 output_sx = sx + object_origin;
+            } else if (extra_left_hud) {
+                output_sx = sx + extraHudMargin;
             } else if (boost_margin >= 0 && left_hud) {
                 output_sx = sx + boost_margin;
             } else if (scaled) {
@@ -1906,7 +1928,8 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
             !(u.dispcnt & 0x0600u) ? 256 + (visible_width - 256 + 1) / 2 : 256;
         render_obj_line(u, engine, y, obj, width, oam, palette, vram,
                         obj_window, wide && !scene, boost_margin, object_origin, map_right, 128,
-                        sc.actor && width==256 ? sc.actors : nullptr, sc.pauseHud, sc.managed, results_shift, panorama==NdsSonicPanorama::WorldMap && engine==0);
+                        sc.actor && width==256 ? sc.actors : nullptr, sc.pauseHud, sc.managed, results_shift, panorama==NdsSonicPanorama::WorldMap && engine==0,
+                        wide && panorama==NdsSonicPanorama::ExtraBattle && engine==0, crop + 4);
         if(sc.demoRow && width>=256)
             for(int x=0;x<256;++x) if(sc.actors[x].valid)
                 obj[(width-256)/2+x]=sc.actors[x];
@@ -1962,6 +1985,11 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
         // Only panorama backgrounds with real coverage can sample outside
         // the DS viewport. Fixed panels and portraits keep their own origin.
         span[i] = panorama == NdsSonicPanorama::Scene ||
+                  panorama == NdsSonicPanorama::ExtraBattle ||
+                  panorama == NdsSonicPanorama::ExtraFinale ||
+                  panorama == NdsSonicPanorama::ExtraTeamAttack ||
+                  panorama == NdsSonicPanorama::ExtraResults ||
+                  panorama == NdsSonicPanorama::ExtraFarewell ||
                   panorama == NdsSonicPanorama::BossTransition ||
                   panorama == NdsSonicPanorama::BossBattle ||
                   panorama == NdsSonicPanorama::Gameplay ||
@@ -1977,7 +2005,12 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
                   (panorama == NdsSonicPanorama::WorldMap && bg == 3);
         // The boss text plane scrolls through a hidden part of its 512-wide
         // tilemap between pages. Keep that copy inside the native viewport.
-        const bool boss_dialogue_text = panorama == NdsSonicPanorama::Scene &&
+        const bool boss_dialogue_text = (panorama == NdsSonicPanorama::Scene ||
+            panorama == NdsSonicPanorama::ExtraBattle ||
+            panorama == NdsSonicPanorama::ExtraFinale ||
+            panorama == NdsSonicPanorama::ExtraTeamAttack ||
+            panorama == NdsSonicPanorama::ExtraResults ||
+            panorama == NdsSonicPanorama::ExtraFarewell) &&
             engine == 0 && bg == 1 && kind == BgKind::Text && u.bgcnt[1] == 0x4604u;
         span[i] &= !special_intro_prompt && !special_tutorial_arc && !boss_dialogue_text;
         // The Main Menu wipe planes are 512-wide maps with the strip in
@@ -2005,10 +2038,12 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
     };
     const bool extend_plates = wide &&
         (panorama == NdsSonicPanorama::Results ||
+         panorama == NdsSonicPanorama::ExtraResults ||
          ((panorama == NdsSonicPanorama::Special ||
            panorama == NdsSonicPanorama::SpecialEmeralds) && y < 51) ||
          (panorama == NdsSonicPanorama::StageReady && engine == 1 && y >= 148 && y < 180));
-    const bool rails = panorama != NdsSonicPanorama::Results;
+    const bool rails = panorama != NdsSonicPanorama::Results &&
+                       panorama != NdsSonicPanorama::ExtraResults;
     const auto rail_color = [](uint32_t color) {
         const auto value = color & 63u;
         return color == value * 0x010101u;
@@ -2061,6 +2096,39 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
     // Both wide presentation paths consume only the selected canvas.
     const int start = (scene || terrain) ? crop : 0;
     const int end = (scene || terrain) ? crop + visible_width : width;
+    // The post-score farewell has its own fixed sky quad. At 16:9 the
+    // real 3D sky extends only partway into the added margins. Repair only
+    // contiguous black/transparent raw 3D edges, before 2D portraits or
+    // dialogue are composited. Reflect sky samples exclusively from the
+    // already rendered extra margin; never sample the native 256px image.
+    std::array<uint32_t,kMaxAdaptiveWidth> farewell_line;
+    if (panorama == NdsSonicPanorama::ExtraFarewell && engine == 0 &&
+        bg0_3d && line3d && visible_width > 256 && width <= kMaxAdaptiveWidth) {
+        const int native_left = overscan, native_right = overscan+256;
+        const auto empty = [&](int x) {
+            return !(line3d[x] & 0x1f000000u) || !(line3d[x] & 0x003f3f3fu);
+        };
+        int left=start, right=end;
+        while (left<native_left && empty(left)) ++left;
+        while (right>native_right && empty(right-1)) --right;
+        // Require at least three real adjacent sky samples in the existing
+        // side extension. A fully black fade or native-width capture fails.
+        const bool fill_left=left>start && native_left-left>=3 &&
+            !empty(left) && !empty(left+1) && !empty(left+2);
+        const bool fill_right=right<end && right-native_right>=3 &&
+            !empty(right-1) && !empty(right-2) && !empty(right-3);
+        if (fill_left || fill_right) {
+            std::copy_n(line3d,width,farewell_line.data());
+            const auto reflect=[](int distance,int count) {
+                const int i=distance%(2*count); return i<count?i:2*count-1-i;
+            };
+            if(fill_left) for(int x=start;x<left;++x)
+                farewell_line[x]=line3d[left+reflect(left-1-x,native_left-left)];
+            if(fill_right) for(int x=right;x<end;++x)
+                farewell_line[x]=line3d[right-1-reflect(x-right,right-native_right)];
+            line3d=farewell_line.data();
+        }
+    }
     int sky_left = start, sky_right = end;
     if (panorama == NdsSonicPanorama::SpecialTrack && bg0_3d && line3d) {
         constexpr uint32_t color_mask = 0x003f3f3fu;
@@ -3158,6 +3226,8 @@ void latch_line(int y, LineJob& job, bool inline_world=false) {
         auto plan = g_sonic_panorama;
         if (plan.lcd_mask && plan.lcd_mask != 3u &&
             (plan.mode == NdsSonicPanorama::Gameplay || plan.mode == NdsSonicPanorama::Results ||
+             plan.mode == NdsSonicPanorama::ExtraFinale || plan.mode == NdsSonicPanorama::ExtraTeamAttack || plan.mode == NdsSonicPanorama::ExtraResults ||
+             plan.mode == NdsSonicPanorama::ExtraFarewell ||
              plan.mode == NdsSonicPanorama::BossBattle))
             plan.lcd_mask = engine_a_on_top ? 1u : 2u;
         g_sonic_published_panorama[job.buffer] = plan;
@@ -3397,7 +3467,7 @@ void render_sonic_panorama_line(const LineJob& job, int engine, LineScratch& sc)
             return;
         }
     }
-    if (frame.mode == NdsSonicPanorama::Results &&
+    if ((frame.mode == NdsSonicPanorama::Results || frame.mode == NdsSonicPanorama::ExtraResults) &&
         std::all_of(native + 1, native + 256, [native](uint32_t pixel) { return pixel == native[0]; })) {
         // A complete wipe row covers the entire results canvas, including
         // when it is drawn with a native-size window or bitmap.
@@ -4742,6 +4812,15 @@ bool nds_gpu2d_sonic_special_track() {
 
 bool nds_gpu2d_sonic_boss_transition() {
     return g_sonic_panorama.mode == NdsSonicPanorama::BossTransition;
+}
+
+bool nds_gpu2d_sonic_extra_team_attack() {
+    return g_sonic_panorama.mode == NdsSonicPanorama::ExtraTeamAttack;
+}
+
+int nds_gpu2d_sonic_extra_ring_margin() {
+    return g_sonic_panorama.mode == NdsSonicPanorama::ExtraBattle && g_sonic_panorama.width > 256
+        ? (g_sonic_panorama.width - 256) / 2 : 0;
 }
 
 int nds_gpu2d_sonic_world_map_margin() {

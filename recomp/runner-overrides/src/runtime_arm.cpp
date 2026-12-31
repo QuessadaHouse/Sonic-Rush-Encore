@@ -39,6 +39,7 @@
 #include "coverage_manifest.h"
 #include "live_overlay.h"
 #include "pc_profile.h"
+#include "gpu2d.h"
 
 // ── Dispatch-composition counters (always on; see dispatch_stats.h) ─────
 NdsDispatchStats g_nds_dispatch_stats[2] = {};
@@ -1579,6 +1580,47 @@ extern "C" void arm_set_nzcv_sbc(uint32_t a, uint32_t b, uint32_t ci, uint32_t r
 // and nothing else; a slot that is stale, mode-mismatched, or whose backing
 // pages moved simply is not used, and the ordinary lookup then refills it.
 namespace {
+// Native Extra Zone ring draw iterates four live lists, using two 16x16
+// BAC animators at manager+0 and manager+0x48. Their 0x4000 flag
+// rejects whole sprites outside the original LCD. Scope the override to
+// a draw invocation and its dispatch resumes, and only to rings actually
+// visible in the widened margins. Original lifetime/collision remain native.
+class ExtraRingDrawScope {
+    uint8_t* flags_ = nullptr;
+public:
+    ExtraRingDrawScope(uint32_t pc, bool thumb) {
+        if (pc < 0x02032d2cu || pc >= 0x020331d4u || thumb ||
+            g_nds_active != NDS_ARM9 || !g_busf_main.data) return;
+        const int margin = nds_gpu2d_sonic_extra_ring_margin();
+        if (!margin) return;
+        const auto read = [](uint32_t addr) { uint32_t v;
+            std::memcpy(&v,g_busf_main.data+(addr & g_busf_main.mask),sizeof(v)); return v; };
+        const uint32_t manager = read(0x0231f548u);
+        if (manager < 0x02000000u || manager > 0x023fff00u) return;
+        const bool entry = pc <= 0x02032d34u;
+        const uint32_t anim = g_cpu.R[entry ? 0 : 10];
+        if (anim != manager && anim != manager + 0x48u) return;
+        if (entry && g_cpu.R[14] != 0x0230407cu && g_cpu.R[14] != 0x023040d4u &&
+            g_cpu.R[14] != 0x0230412cu && g_cpu.R[14] != 0x02304188u) return;
+        // Match the actual ring sprite allocation, not a coincidental task ptr.
+        if (read(anim + 0x34u) != (anim == manager ? 0x06400000u : 0x06400080u)) return;
+        const uint32_t xy = read(anim + 4u);
+        const int x = int16_t(xy & 0xffffu), y = int16_t(xy >> 16);
+        if (y <= 0 || y - 16 >= 192 || x + 8 <= -margin || x - 8 >= 256 + margin ||
+            (x + 8 > 0 && x - 8 < 256)) return;
+        const uint32_t old = read(anim + 0x2cu);
+        if (!(old & 0x4000u)) return;
+        flags_ = g_busf_main.data + ((anim + 0x2cu) & g_busf_main.mask);
+        const uint32_t unculled = old & ~0x4000u;
+        // Temporary host draw view: no permanent guest write/provenance.
+        std::memcpy(flags_, &unculled, sizeof(unculled));
+    }
+    ~ExtraRingDrawScope() { if (flags_) { uint32_t current;
+        std::memcpy(&current, flags_, sizeof(current)); current |= 0x4000u;
+        std::memcpy(flags_, &current, sizeof(current)); } }
+    ExtraRingDrawScope(const ExtraRingDrawScope&) = delete;
+    ExtraRingDrawScope& operator=(const ExtraRingDrawScope&) = delete;
+};
 void runtime_dispatch_impl(uint32_t target_pc, NdsLinkSlot* linked) {
     TailDispatchScope tail;
     for (;;) {
@@ -1690,6 +1732,7 @@ void runtime_dispatch_impl(uint32_t target_pc, NdsLinkSlot* linked) {
             entering_static = guard_scope.prepare(found);
         }
         cost_region.close();
+        ExtraRingDrawScope extraRingDraw(pc, thumb);
         if (entering_static) {
             guard_scope.invoke();
             if (!tail.state.pending) return;

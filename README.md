@@ -2,7 +2,7 @@
 
 # Sonic Rush Encore
 
-**An independent fan-made enhancement fork of Sonic Rush Rescreened.** Built by Quessada House, based on [Sonic Rush Rescreened v0.9.2 beta](https://github.com/lachateauquay/Sonic-Rush-Rescreened) by laChateauQuay. Encore has its own direction and is not a replacement for Rescreened.
+**An independent fan-made enhancement fork of Sonic Rush Rescreened.** Built by Quessada House, based on [Sonic Rush Rescreened v0.9.2 beta](https://github.com/lachateauquay/Sonic-Rush-Rescreened) by laChateauQuay. Encore has its own direction and is not a replacement for Rescreened. Encore is an AI-assisted adaptation, with development, testing, and project direction by Wesley Quessada / Quessada House.
 
 > **Security notice:** The withdrawn beta installer was flagged by Microsoft Defender. The new 1.0 Windows installer was built separately, tested by the maintainer and scanned without a new detection. No antivirus vendor has confirmed the earlier alert was a false positive. Do not run the withdrawn beta or disable security protections. See [SECURITY.md](SECURITY.md).
 

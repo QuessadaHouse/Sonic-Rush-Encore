@@ -277,6 +277,12 @@ class SingleScreen {
             out[i]=fadeFromWhite(out[i],fadeStep);
     }
     int previous=-1;
+    uint32_t extraCameraWork=0;
+    std::array<std::vector<uint32_t>,2> extraCameraWide;
+    std::array<unsigned,2> extraCameraStamp{};
+    unsigned extraCameraFrame=0;
+    int extraCameraWidth=0;
+    double extraCameraProgress=0.0;
     static constexpr int maxMapWidth=448;
     std::vector<uint32_t> mapCanvas=std::vector<uint32_t>(maxMapWidth*menuRows/H*336);
     int mapWidth=0;
@@ -804,6 +810,14 @@ public:
             (sonic_arm9_word(0x022c457c)&255u)==6u &&
             (rush_boss_panel(nds_gpu2d_framebuffer(0)) || rush_boss_panel(nds_gpu2d_framebuffer(1)));
         const bool arena=automatic && (next==SonicScene::BossBattle || clash);
+        // Extra arena: extend the native 3D panorama without the normal boss status panel.
+        const bool extraArena=automatic && next==SonicScene::ExtraBattle;
+        const bool extraTransition=automatic && next==SonicScene::ExtraTransition;
+        const bool extraTeamAttack=automatic && next==SonicScene::ExtraTeamAttack;
+        const bool extraFinale=automatic && (next==SonicScene::ExtraFinale || extraTeamAttack);
+        const bool extraResults=automatic && next==SonicScene::ExtraResults;
+        const bool extraFarewell=automatic && next==SonicScene::ExtraFarewell;
+        if(!extraTransition) {extraCameraWork=0;extraCameraFrame=0;extraCameraStamp.fill(0);extraCameraWidth=0;extraCameraProgress=0.0;}
         bossOverlay=false;
         if(!arena) bossPanelReady=false;
         // Keep the original 1x perspective. The arena needs a gentler
@@ -816,7 +830,7 @@ public:
             promptDelay=0;
             promptLayers.clear();
         }
-        const int raster=(arena || special || victory || ascent) ? (requestedMapWidth+63)&~63 : W;
+        const int raster=(arena || extraArena || extraTransition || extraFinale || extraResults || extraFarewell || special || victory || ascent) ? (requestedMapWidth+63)&~63 : W;
         const bool resizing=nds_gpu3d_output_width()!=raster;
         if(resizing && !nds_gpu3d_resize_output(raster))
             requestedMapWidth=W;
@@ -839,6 +853,29 @@ public:
             if(main>=0) lcd=main;
         }
         if(automatic && next==SonicScene::Options) lcd=1;
+        // In a normal boss the native status LCD is never the arena. The
+        // widescreen fast path returns before the later status-panel fallback,
+        // so resolve a unique, exact panel match before requesting its panorama.
+        // Never infer a screen from scene type alone; manual layouts, the Extra
+        // Zone, cutscenes, victory, and ambiguous/absent panels keep their route.
+        bool recoveredBossFocus=false;
+        if(automatic && (next==SonicScene::BossBattle || next==SonicScene::Other)) {
+            const uint32_t zoneAct=sonic_arm9_word(0x022c457cu);
+            if((zoneAct&255u)<8u && ((zoneAct>>8)&255u)==2u) {
+                const uint32_t player=next==SonicScene::Other ? sonic_arm9_word(0x0236ac60u) : 0u;
+                const bool liveUnclassified=next==SonicScene::Other &&
+                    (sonic_arm9_word(0x022c4578u)&1u) &&
+                    player>=0x02000000u && player<=0x023ffc50u && !(player&3u);
+                if(next==SonicScene::BossBattle || liveUnclassified) {
+                    const bool topStatus=rush_boss_panel(nds_gpu2d_framebuffer(0));
+                    const bool bottomStatus=rush_boss_panel(nds_gpu2d_framebuffer(1));
+                    if(topStatus!=bottomStatus) {
+                        lcd=topStatus?1:0;
+                        recoveredBossFocus=true;
+                    }
+                }
+            }
+        }
         const bool mapScene=next==SonicScene::ZoneMap || next==SonicScene::ZoneDialog ||
                             next==SonicScene::ZonePause;
         if(!mapScene && !lastMapPanel) { lastMapSpan=0; mapCardReady=false; mapUnderlay.clear(); }
@@ -849,6 +886,11 @@ public:
                     next==SonicScene::SpecialStagePlay?NdsSonicPanorama::SpecialTrack:
                     NdsSonicPanorama::SpecialEmeralds;
             else if(arena && requestedMapWidth>W) panorama=NdsSonicPanorama::BossBattle;
+            else if(extraTransition && requestedMapWidth>W) panorama=NdsSonicPanorama::BossTransition;
+            else if(extraArena && requestedMapWidth>W) panorama=NdsSonicPanorama::ExtraBattle;
+            else if(extraFinale && requestedMapWidth>W) panorama=extraTeamAttack?NdsSonicPanorama::ExtraTeamAttack:NdsSonicPanorama::ExtraFinale;
+            else if(extraResults && requestedMapWidth>W) panorama=NdsSonicPanorama::ExtraResults;
+            else if(extraFarewell && requestedMapWidth>W) panorama=NdsSonicPanorama::ExtraFarewell;
             else if(ascent && requestedMapWidth>W) panorama=NdsSonicPanorama::BossTransition;
             else if(victory && requestedMapWidth>W) panorama=NdsSonicPanorama::Scene;
             else if(next==SonicScene::Results && requestedMapWidth>W) panorama=NdsSonicPanorama::Results;
@@ -863,12 +905,12 @@ public:
         // Both ascent cameras are live on alternating DS scanouts. Backend
         // BossTransition keeps Engine B's native capture edge matte and the
         // exact special glow mesh; publishing both avoids alternate-frame gaps.
-        const unsigned panoramaLcds=ascent && panorama!=NdsSonicPanorama::None ? 3u :
+        const unsigned panoramaLcds=(ascent || extraTransition) && panorama!=NdsSonicPanorama::None ? 3u :
             panorama!=NdsSonicPanorama::None ? 1u<<backdropLcd : 0u;
         nds_gpu2d_set_sonic_panorama(panorama,panoramaLcds,
                                     panorama!=NdsSonicPanorama::None?span:W,0);
         if(panorama==NdsSonicPanorama::WorldMap) nds_gpu2d_set_sonic_world_map(sceneWork);
-        if(automatic && next==SonicScene::Other && previous>=0) lcd=previous;
+        if(automatic && next==SonicScene::Other && previous>=0 && !recoveredBossFocus) lcd=previous;
         // The map task resumes one scanout before the Act Select LCD
         // finishes fading. Arm the panorama above, but present that final
         // panel at its original size on both confirmation and Back.
@@ -878,7 +920,7 @@ public:
             updateMenuPage();
         }
         if(next!=scene || previous!=lcd) {
-            if(next!=SonicScene::BossTransition || scene!=next)
+            if((next!=SonicScene::BossTransition && next!=SonicScene::ExtraTransition) || scene!=next)
                 fprintf(stderr,"layout scene=%d lcd=%d mode=%d\n",int(next),lcd,mode);
             scene=next;
             previous=lcd;
@@ -949,6 +991,90 @@ public:
             }
             return nullptr;
         }
+        if(extraTransition && panorama!=NdsSonicPanorama::None) {
+            // Native cutscene already renders both halves of the full boss.
+            // Follow its real animation timer rather than wall time or a
+            // pixel heuristic. No per-frame task scan after work is found.
+            if(!extraCameraWork) {
+                for(unsigned k=0;k<256;++k) {
+                    const uint32_t task=0x022b49a8u+28u*k;
+                    if(sonic_arm9_word(task+8u)!=0x02300ac8u || (sonic_arm9_word(task+0x14u)&1u)) continue;
+                    const uint32_t w=sonic_arm9_word(task+0x10u);
+                    if(w<0x02000000u || w>0x023ffe00u) continue;
+                    const uint32_t cb=sonic_arm9_word(w+0x74u);
+                    if(cb==0x022f4148u || cb==0x022f40b0u || cb==0x022f4068u ||
+                       cb==0x022ef0a0u || cb==0x022ef008u || cb==0x022eefc0u) {extraCameraWork=w;break;}
+                }
+            }
+            if(extraCameraWork && sceneWork>=0x02000000u && sceneWork<=0x023ff000u) {
+                const uint32_t cb=sonic_arm9_word(extraCameraWork+0x74u);
+                const int timer=int32_t(sonic_arm9_word(extraCameraWork+0x1c8u));
+                const bool reverse=sonic_arm9_word(sceneWork+0x3cu)&1u;
+                const bool first=cb==0x022f4148u || cb==0x022ef0a0u;
+                const bool second=cb==0x022f40b0u || cb==0x022ef008u;
+                const bool end=cb==0x022f4068u || cb==0x022eefc0u;
+                if(first || second || end) {
+                    // Begin to move as the cockpit exits the first screen;
+                    // the second native timer runs 253 frames. Smoothstep
+                    // provides zero velocity at either end of the pan.
+                    const double nativeT=end?1.0:first?std::clamp((30.0-timer)/120.0,0.0,0.25):std::clamp((283.0-timer)/120.0,0.25,1.0);
+                    extraCameraProgress=std::max(extraCameraProgress,nativeT);
+                    const double t=extraCameraProgress;
+                    const double p=t*t*(3.0-2.0*t);
+                    const int y0=int((reverse?1.0-p:p)*H+0.5);
+                    uint16_t wa=0,wb=0;
+                    const auto* a=nds_gpu2d_sonic_panorama(0,panorama,&wa);
+                    const auto* b=nds_gpu2d_sonic_panorama(1,panorama,&wb);
+                    // Native engine A alternates between LCDs; engine B is
+                    // only its 256-wide captured copy. Keep the most recent
+                    // real extended scanout per physical LCD. This removes
+                    // the capture matte stripes without extrapolating pixels.
+                    if(extraCameraWidth!=span) {
+                        extraCameraWidth=span; extraCameraStamp.fill(0); extraCameraFrame=0;
+                        for(auto& cache:extraCameraWide) cache.resize(span*H);
+                    }
+                    ++extraCameraFrame;
+                    const int routed=nds_gpu2d_presented_main_screen();
+                    if(routed>=0 && routed<2) {
+                        const auto* live=routed?b:a;
+                        const unsigned lw=routed?wb:wa;
+                        if(live && lw==span) {
+                            std::copy_n(live,span*H,extraCameraWide[routed].data());
+                            extraCameraStamp[routed]=extraCameraFrame;
+                        }
+                    }
+                    const bool pairReady=extraCameraStamp[0] && extraCameraStamp[1];
+                    const unsigned ageA=pairReady?extraCameraFrame-extraCameraStamp[0]:~0u;
+                    const unsigned ageB=pairReady?extraCameraFrame-extraCameraStamp[1]:~0u;
+                    const bool pairFresh=pairReady && ageA<=2u && ageB<=2u &&
+                        (ageA>ageB?ageA-ageB:ageB-ageA)<=1u;
+                    static const bool trace=std::getenv("RUSH_EXTRA_TRACE")!=nullptr;
+                    if(trace && extraCameraFrame<=720u)
+                        fprintf(stderr,"[EXTRA_PAIR] f=%u route=%d wa=%u wb=%u stamp=%u/%u age=%u/%u fresh=%d y0=%d cb=%08x timer=%d phase=%u\n",
+                            extraCameraFrame,routed,unsigned(wa),unsigned(wb),extraCameraStamp[0],extraCameraStamp[1],ageA,ageB,int(pairFresh),y0,cb,timer,sonic_arm9_word(sceneWork+0x40u));
+                    if(pairFresh) {
+                        a=extraCameraWide[0].data(); b=extraCameraWide[1].data();
+                        mapWidth=span;
+                        // Keep native ends; omit the two verified boundary
+                        // rows of the original LCD gap only during the pan.
+                        const bool removeGap=y0>0 && y0<H;
+                        const int offset=removeGap?std::clamp(int(double(y0)*(H-2)/H+0.5),0,H-2):y0;
+                        for(int y=0;y<H;++y) {
+                            const int src=y+offset;
+                            const auto* row=removeGap?(src<H-1?a+src*span:b+(src-(H-1)+1)*span):
+                                (src<H?a:b)+(src%H)*span;
+                            std::copy_n(row,span,mapCanvas.data()+y*span);
+                        }
+                        return nullptr;
+                    }
+                    if(routed>=0 && routed<2 && extraCameraStamp[routed]==extraCameraFrame) {
+                        mapWidth=span;
+                        std::copy_n(extraCameraWide[routed].data(),span*H,mapCanvas.data());
+                        return nullptr;
+                    }
+                }
+            }
+        }
         if(panorama!=NdsSonicPanorama::None) {
             uint16_t published=0;
             const auto* backdrop=nds_gpu2d_sonic_panorama(backdropLcd,panorama,&published);
@@ -980,6 +1106,24 @@ public:
                 else {
                     std::copy_n(backdrop,published*H,mapCanvas.data());
                     mapWidth=published;
+                    // Extra score uses a native sky mesh with a clipped outer
+                    // right triangle. Fill only its small black suffix from the
+                    // adjacent rendered sky; the original LCD, score and rails
+                    // stay byte-for-byte untouched.
+                    if(extraResults && published>W) {
+                        const int nativeRight=(published+W)/2;
+                        const int maxGap=std::min(16,int(published)-nativeRight);
+                        for(int y=72;y<=143;++y) {
+                            auto* row=mapCanvas.data()+y*published;
+                            int gap=0;
+                            while(gap<=maxGap && (row[published-1-gap]&0x00ffffffu)==0u) ++gap;
+                            if(gap<1 || gap>maxGap || published-gap-2<nativeRight) continue;
+                            const int first=published-gap, ref=first-2;
+                            if((row[ref]&0x00ffffffu)==0u) continue;
+                            for(int x=first;x<published;++x)
+                                row[x]=row[std::max(nativeRight,ref-(x-first))];
+                        }
+                    }
                     if(scene==SonicScene::BossVictory)
                         drawBossSpeech(lcd?top:bottom,mapCanvas.data(),published,false);
                 }
@@ -1122,7 +1266,7 @@ public:
             if(wide>W && arena) cinemaMatte(lcd?bottom:top,wide);
             return nullptr;
         } else {
-            if(wide>W && (arena || victory || ascent || extraIntro || scene==SonicScene::Results)) {
+            if(wide>W && (arena || extraArena || victory || ascent || extraIntro || scene==SonicScene::Results)) {
                 cinemaMatte(lcd?bottom:top,wide,extraIntro);
                 if(scene==SonicScene::BossVictory && mapWidth)
                     drawBossSpeech(lcd?top:bottom,mapCanvas.data(),mapWidth,false);

@@ -23,6 +23,12 @@ enum class SonicScene {
     SpecialStageIntro,
     SpecialStagePlay,
     SpecialStageEmeralds,
+    ExtraBattle,
+    ExtraTransition,
+    ExtraFinale,
+    ExtraResults,
+    ExtraFarewell,
+    ExtraTeamAttack,
 };
 
 uint32_t sonic_arm9_word(uint32_t address) {
@@ -72,6 +78,7 @@ SonicScene sonic_current_scene(uint32_t* scene_work = nullptr) {
     bool player = false;
     bool stage_intro = false;
     uint32_t boss_epilogue_work = 0;
+    bool extra_team_script = false;
     bool stage_pause = false;
     bool zone_pause = false;
     uint32_t world_map_work = 0;
@@ -83,6 +90,51 @@ SonicScene sonic_current_scene(uint32_t* scene_work = nullptr) {
         // The Special Stage stores its work in shared pointers. The finish
         // callback remains live while the successful result fades out.
         const bool active = !(read_task_word(task + 0x14) & 1u);
+        // Native Extra pre-score team attack: exact active #BPD sequence
+        // script command range, not time since boss death or a pixel guess.
+        if (active && update == 0x02058281u && act == 2 &&
+            bus_debug_read8(9, 0x022c457cu) == 8u &&
+            read_task_word(task + 0x0cu) == 0x020582e5u) {
+            const uint32_t w = read_task_word(task + 0x10u);
+            if (w >= 0x02000000u && w <= 0x023fffc0u && !(w & 3u) &&
+                sonic_arm9_word(w) == 0x02058195u) {
+                const uint32_t script = sonic_arm9_word(w + 0x14u);
+                const uint32_t cmd = sonic_arm9_word(w + 0x18u);
+                const unsigned index = cmd & 0xffffu;
+                extra_team_script |= (cmd >> 16) == 0x10u && index >= 7u && index <= 15u &&
+                    script >= 0x02000000u && script <= 0x023ffe00u && !(script & 3u) &&
+                    sonic_arm9_word(script) == 0x44504223u &&
+                    sonic_arm9_word(script+4u) == 0xd4u && sonic_arm9_word(script+8u) == 0xdu &&
+                    sonic_arm9_word(script+12u) == 0x10u &&
+                    sonic_arm9_word(w+0x1cu) == script+0x14u+index*16u;
+            }
+        }
+        // The Extra score's native exit calls overlay-1 022c66e8,
+        // which creates the unique post-score farewell task (0xa0 bytes).
+        // Its terminal state changes the update to 022c66c4; do not
+        // widen the credits after that handoff.
+        if (update == 0x022c6180u && active && act == 2 &&
+            bus_debug_read8(9, 0x022c457cu) == 8u &&
+            read_task_word(task + 0x0cu) == 0x022c66a8u) {
+            const uint32_t farewell = read_task_word(task + 0x10u);
+            if (farewell >= 0x02000000u && farewell <= 0x023fff60u && !(farewell & 3u)) {
+                if (scene_work) *scene_work = farewell;
+                return SonicScene::ExtraFarewell;
+            }
+        }
+        // Extra result is its own overlay-1 task (022fa478 TaskCreate),
+        // with no destructor or per-task work. The globally allocated score
+        // work holds the exact task pointer at +0xe08.
+        if (update == 0x022f9188u && active && act == 2 &&
+            bus_debug_read8(9, 0x022c457cu) == 8u &&
+            read_task_word(task + 0x0cu) == 0u) {
+            const uint32_t result = sonic_arm9_word(0x0231f084u);
+            if (result >= 0x02000000u && result <= 0x023ff1c0u && !(result & 3u) &&
+                sonic_arm9_word(result + 0xe08u) == 0x022b49a8u + task) {
+                if (scene_work) *scene_work = result;
+                return SonicScene::ExtraResults;
+            }
+        }
         if ((update == 0x0230b658u || update == 0x0230bbd8u || update == 0x0230bc70u) &&
             active && read_task_word(task + 0x0c) == 0 &&
             read_task_word(task + 0x18) == 0x5000u) {
@@ -124,7 +176,8 @@ SonicScene sonic_current_scene(uint32_t* scene_work = nullptr) {
                 !(bus_debug_read8(9, data + 0x48bu) & 0x20u))
                 stage_intro = true;
         } else if (victory_cutscene) {
-            if (destroy == 0x02048731u) boss_epilogue_work = data;
+            if (destroy == 0x02048731u &&
+                (active || bus_debug_read8(9, 0x022c457cu) != 8u)) boss_epilogue_work = data;
         } else if (destroy == match->destroy) {
             if (match->scene == SonicScene::BossTransition) {
                 if (scene_work) *scene_work = data;
@@ -163,7 +216,38 @@ SonicScene sonic_current_scene(uint32_t* scene_work = nullptr) {
     if (special_scene != SonicScene::Other) return special_scene;
     if (boss_epilogue_work) {
         if (scene_work) *scene_work = boss_epilogue_work;
+        // USA Extra epilogue owns 020486b9/02048731 until the final fade.
+        // Credits delete this task, even though zone/act remain 8/2.
+        if (act == 2 && bus_debug_read8(9, 0x022c457cu) == 8u) {
+            if (extra_team_script && boss_epilogue_work &&
+                sonic_arm9_word(boss_epilogue_work) == 0x02048635u) {
+                if (scene_work) *scene_work = boss_epilogue_work;
+                return SonicScene::ExtraTeamAttack;
+            }
+            return SonicScene::ExtraFinale;
+        }
         return SonicScene::BossVictory;
+    }
+    // Extra Zone uses a different player task from the normal stage overlay.
+    // Its two battle halves swap native LCD routing. Classify only the live
+    // Extra controller so the single-screen presenter follows the actual
+    // routed engine instead of retaining the preceding VS card as Other.
+    if (act == 2 && bus_debug_read8(9, 0x022c457cu) == 8u) {
+        const uint32_t work = sonic_arm9_word(0x0231f52cu);
+        if (work >= 0x02000000u && work <= 0x023ff000u && !(work & 3u)) {
+            const uint32_t task = sonic_arm9_word(work + 8u);
+            constexpr uint32_t pool = 0x022b49a8u;
+            if (task >= pool && task < pool + 256u * task_stride &&
+                (task - pool) % task_stride == 0u) {
+                const unsigned offset = task - pool;
+                const auto extraUpdate = read_task_word(offset + 8u);
+                if ((extraUpdate == 0x022ff008u || extraUpdate == 0x022fef68u) &&
+                    !(read_task_word(offset + 0x14u) & 1u)) {
+                    if (scene_work) *scene_work = work;
+                    return extraUpdate == 0x022ff008u ? SonicScene::ExtraBattle : SonicScene::ExtraTransition;
+                }
+            }
+        }
     }
     if (!stage_intro && !player) return SonicScene::Other;
     // Regular zones use acts 0 and 1 for the "On Your Mark" intro.

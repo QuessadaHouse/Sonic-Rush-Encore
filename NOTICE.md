@@ -1,6 +1,6 @@
 # Sonic Rush Encore additions
 
-Independent fork by Quessada House (Wesley Quessada), based on Sonic Rush Rescreened by laChateauQuay. This is an unofficial free fan project. Original notices follow unchanged.
+Independent fork by Quessada House (Wesley Quessada), based on Sonic Rush Rescreened by laChateauQuay. Encore is an AI-assisted adaptation. This is an unofficial free fan project. Original notices follow unchanged.
 
 # Credits and distribution boundaries
 

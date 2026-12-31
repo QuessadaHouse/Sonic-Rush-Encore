@@ -809,7 +809,7 @@ int android_frontend() {
             // Include map/transition startup so the exact whitelisted BGM can start at its cue onset.
             // Unsupported cues cannot replace guest music; explicit pause/focus loss blocks the current cue.
             const bool stageContext=view->stage()||scene==SonicScene::StageIntro||scene==SonicScene::StageReady||
-                scene==SonicScene::ZoneActSelect||scene==SonicScene::ZoneDialog||scene==SonicScene::ZoneMap||scene==SonicScene::Other||
+                scene==SonicScene::ZoneActSelect||scene==SonicScene::ZoneDialog||scene==SonicScene::ZoneMap||scene==SonicScene::Other||scene==SonicScene::ExtraBattle||scene==SonicScene::ExtraTransition||
                 scene==SonicScene::TitleScreen||scene==SonicScene::MainMenu||scene==SonicScene::CharacterSelect;
             rush_hd_ost_set_context(!options.visible&&!leaving&&stageContext&&!stage_pause_active()&&!cutsceneId);
         }

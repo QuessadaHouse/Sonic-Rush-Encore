@@ -83,10 +83,12 @@ int nds_gpu2d_presented_main_screen();
 // single-window transition. The pointer is valid until the next frame.
 const uint32_t* nds_gpu2d_sonic_camera_gap(int* height);
 enum class NdsSonicPanorama : uint8_t {
-    None, Fixed, Scene, Gameplay, Title, Options, MainMenu, CharacterArt, WorldMap, Panel, StageReady, Results, Special, SpecialTrack, Opening, BossBattle, BossTransition, SpecialEmeralds
+    None, Fixed, Scene, Gameplay, Title, Options, MainMenu, CharacterArt, WorldMap, Panel, StageReady, Results, Special, SpecialTrack, Opening, BossBattle, BossTransition, SpecialEmeralds, ExtraBattle, ExtraFinale, ExtraResults, ExtraFarewell, ExtraTeamAttack
 };
 bool nds_gpu2d_sonic_special_track();
 bool nds_gpu2d_sonic_boss_transition();
+bool nds_gpu2d_sonic_extra_team_attack();
+int nds_gpu2d_sonic_extra_ring_margin();
 struct NdsSonicWorldMapHud {
     const uint32_t* stats = nullptr;
     const uint32_t* guide = nullptr;
