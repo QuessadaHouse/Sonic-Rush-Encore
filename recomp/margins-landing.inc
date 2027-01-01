@@ -23,6 +23,11 @@ static void latch(u32 flags){
     cart.shadows.clear();
     margins::visiblePlayer=margins::submittedPlayer;
     margins::submittedPlayer={};
+    // Same geometry submission/visible-frame handoff as the player pose.
+    if(margins::submittedSuperDraw.token||margins::visibleSuperDraw.token){
+        margins::visibleSuperDraw=margins::submittedSuperDraw;
+        margins::submittedSuperDraw={};
+    }
     std::swap(writing,display);
     for(auto& b:writing.bins) b.packets.clear();
 }

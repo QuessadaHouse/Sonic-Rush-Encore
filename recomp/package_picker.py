@@ -18,6 +18,8 @@ SCRIPTS = {
     "runtime_art.py": "recomp/runtime_art.py",
     "encore_assets.py": "recomp/encore_assets.py",
     "encore-localization.json": "recomp/encore-localization.json",
+    "jp_script.py": "recomp/jp_script.py",
+    "jp-script-en.json": "recomp/jp-script-en.json",
     "prepare_local_hd_pack.py": "tools/cd-audio/prepare_local_hd_pack.py",
     "verified_manifest.json": "tools/cd-audio/verified_manifest.json",
     "viewport_art.py": "recomp/viewport_art.py",
@@ -33,16 +35,36 @@ ANDROID_PY = {
 }
 MODULES = set("_struct _sha1 _sha2 _sha3 _md5 _blake2 math _random _bisect binascii zlib".split())
 ANDROID_TARGETS = {"arm64-v8a": "aarch64", "armeabi-v7a": "armv7a", "x86_64": "x86_64"}
+# Local Super Forms preparation: pinned tools plus a runtime-only subset of the numpy wheel.
+FORMS = {"scripts/forms/" + item.relative_to("tools/superforms").as_posix(): item
+         for item in sorted(Path("tools/superforms").rglob("*"))
+         if item.is_file() and (item.suffix == ".py" or item.name in ("LICENSE", "COMMIT.txt"))}
 NOTICES = [Path("LICENSE"), Path("NOTICE.md"), *sorted(Path("licenses").glob("*.*"))]
 
 
 def scripts(archive, prefix="", windows=False):
     for name, source in SCRIPTS.items():
-        if not windows and (name.startswith("desktop/") or name.startswith("encore") or name in {"prepare_local_hd_pack.py", "verified_manifest.json", "jp_voice_import.py", "jp-voice-manifest.json"}):
+        if not windows and (name.startswith("desktop/") or name.startswith("encore") or name in {"prepare_local_hd_pack.py", "verified_manifest.json", "jp_voice_import.py", "jp-voice-manifest.json", "jp_script.py", "jp-script-en.json"}):
             continue
         archive.write(source,prefix+name)
     if windows:
         archive.writestr(prefix+"desktop/__init__.py", b"")
+
+
+def numpy_member(name):
+    parts = name.split("/")
+    if name.endswith("/") or {"tests", "distutils"} & set(parts):
+        return False
+    return parts[0] == "numpy.libs" or parts[-1].startswith("LICENSE") or parts[-1] == "METADATA" or \
+        name.endswith((".py", ".pyd"))
+
+
+def numpy_runtime(wheel, output):
+    with ZipFile(wheel) as source, ZipFile(output, "w", ZIP_DEFLATED) as archive:
+        for name in source.namelist():
+            if numpy_member(name):
+                archive.writestr(name, source.read(name))
+    return output
 
 
 def run(*args):
@@ -66,6 +88,10 @@ def windows(play):
         for notice in NOTICES:
             archive.write(notice, notice.as_posix())
         scripts(archive,"scripts/",windows=True)
+        for name, source in FORMS.items():
+            archive.write(source, name)
+        archive.write(numpy_runtime(download(BUILD/"portable","numpy",*lock["numpy"]), OUT/"numpy-runtime.zip"),
+                      "scripts/forms/numpy-runtime.zip")
     fingerprint = OUT/"windows-runtime-id"
     with payload.open("rb") as stream:
         fingerprint.write_text(hashlib.file_digest(stream,"sha256").hexdigest(),encoding="ascii")
@@ -73,10 +99,10 @@ def windows(play):
     icon = OUT/"encore.ico"
     write_icon(icon)
     run(csc,"/nologo","/platform:x64","/optimize+","/target:winexe",
-        "/r:System.IO.Compression.dll","/r:System.IO.Compression.FileSystem.dll","/r:System.Windows.Forms.dll","/r:System.Web.Extensions.dll",
+        "/r:System.IO.Compression.dll","/r:System.IO.Compression.FileSystem.dll","/r:System.Windows.Forms.dll","/r:System.Web.Extensions.dll","/r:System.Drawing.dll",
         f"/win32icon:{icon}",
         f"/resource:{payload},payload", f"/resource:{fingerprint},runtime-id",
-        f"/out:{OUT/'SonicRushEncore.exe'}",Path("recomp/windows/RomPicker.cs").resolve(), Path("recomp/windows/RuntimeIntegrity.cs").resolve(), Path("recomp/windows/UpdateCheck.cs").resolve())
+        f"/out:{OUT/'SonicRushEncore.exe'}",Path("recomp/windows/RomPicker.cs").resolve(), Path("recomp/windows/RuntimeIntegrity.cs").resolve(), Path("recomp/windows/UpdateCheck.cs").resolve(), Path("recomp/windows/ModManager.cs").resolve(),Path("recomp/windows/FirstRunProfile.cs").resolve(),Path("recomp/windows/PerformanceDetector.cs").resolve())
 
 
 def android_python(stage, abi, armv7_python):

@@ -18,6 +18,12 @@ struct PlayerProjection {
     uint32_t clock=0;
 };
 inline PlayerProjection submittedPlayer, visiblePlayer;
+// Host-only marker from the actual successful Super native draw. Never infer
+// this marker from the live actor's model pointer or a fixed wait.
+struct SuperDrawTag {
+    uint32_t actor=0,stage=0,token=0,clock=0;
+};
+inline SuperDrawTag submittedSuperDraw,visibleSuperDraw;
 
 inline bool tracePlayer() {
     static const bool enabled=[] {

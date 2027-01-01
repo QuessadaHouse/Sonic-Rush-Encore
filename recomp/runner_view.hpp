@@ -23,6 +23,7 @@ extern "C" int rush_take_option_sound() {
 void android_load_framing();
 #include "viewport.hpp"
 const uint32_t* android_world(int,int&,int,bool&,bool);
+struct NdsGpu3dHires android_hires(bool world,int& x,int& y);
 void android_set_viewport_art(bool);
 void android_set_reticle(bool);
 void android_effect_mode(int);

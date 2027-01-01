@@ -1,7 +1,18 @@
 # Sonic Rush Encore additions
 
-Independent fork by Quessada House (Wesley Quessada), based on Sonic Rush Rescreened by laChateauQuay. Encore is an AI-assisted adaptation. This is an unofficial free fan project. Original notices follow unchanged.
+Independent fork by Quessada House (Wesley Quessada), based on Sonic Rush Rescreened by laChateauQuay. This is an unofficial free fan project. Sonic Rush Encore is an AI-assisted adaptation: AI tools were used in its development, including implementation, debugging and testing assistance, under the direction and review of Wesley Quessada. Original notices follow unchanged.
 
+## Experimental superform work (local development)
+
+- Superform model retargeting source: SanicSlopball / SonicRushTrilogy, revision dc5b3a56bbb28b108d1af8e8ef7f21177146788e, MIT license. The unmodified source files and full license are preserved in tools/superforms/reference/.
+- Gameplay inspiration: Sonic Rush EX by A.Gemy64. Encore implements its own behavior, without incorporating the EX BPS patch or the mod's assets.
+- Original character models, textures and animations are extracted only from the player's own Sonic Rush USA cartridge locally. Generated model/pose packs and cartridge data are never distributed.
+## English (Japanese Script)
+
+- The optional second English script was translated directly from the Japanese version by **Windii Gaylord** (Windii Gitlord): [YouTube](https://www.youtube.com/@WindiiGitlord), [blog](https://browniehideout.wordpress.com). All credit for the translation is hers, and the wording is kept as she wrote it.
+- Windii Gaylord's published work states that it may be reused with proper attribution. Encore credits Windii Gaylord in the trailer, game and these notices, and links to the original sources. This is a general reuse statement, not a claim of individual permission or endorsement of Encore.
+- She is not involved in Encore. Splitting the lines into the game's text boxes is Encore's work, and lines the translation does not cover keep the official English text. Report any problem to Encore, never to her.
+- `recomp/jp-script-en.json` holds that text plus glyph positions. The lettering is drawn locally from the player's own Sonic Rush USA cartridge; no game artwork is included.
 # Credits and distribution boundaries
 
 Sonic Rush Rescreened is an independent, AI-developed adaptation for single-screen Windows and Android play. The Rescreened contributors offer their original contributions, to the extent they hold rights in them, under the GNU General Public License version 3 or any later version. See [LICENSE](LICENSE). No warranty is offered.

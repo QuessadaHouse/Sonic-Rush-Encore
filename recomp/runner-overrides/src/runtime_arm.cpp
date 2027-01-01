@@ -136,7 +136,7 @@ struct CpuCtx {
     std::vector<const DispatchEntry*> dispatch_index;
     // Adding or removing a live candidate invalidates prior positive and
     // negative cache answers. Bump an epoch instead of zeroing the entire
-    // 8 MiB per-CPU table for every DLL published at a scheduler boundary.
+    // 2 MiB per-CPU table for every DLL published at a scheduler boundary.
     uint32_t dispatch_epoch = 1u;
     uint32_t             exc_base = 0;  // exception-vector base for this CPU
 };
@@ -162,6 +162,16 @@ struct StaticExecutionGuard {
     }
 };
 StaticExecutionGuard* g_static_guard = nullptr;
+}  // namespace
+// Nonzero while g_static_guard watches pages, i.e. while a RAM write can
+// invalidate the running body. The banks' write path tests this instead of
+// calling runtime_note_code_write() for immutable code.
+extern "C" uint32_t g_nds_guard_armed = 0u;
+namespace {
+void set_static_guard(StaticExecutionGuard* guard) {
+    g_static_guard = guard;
+    g_nds_guard_armed = guard ? guard->page_count : 0u;
+}
 
 #if defined(NDS_PROFILE_HLE_HEAT)
 struct HleHeatStats {
@@ -262,29 +272,38 @@ void append_json_string(std::string& out, const char* text) {
 #endif
 
 constexpr uint32_t kDispatchCacheSize = 65536u;
-struct alignas(64) CachedStaticLookup {
-    // Everything an immutable-bank hit reads shares the first cache line.
+// Proof pages of a content-validated entry. Kept apart from the table: most
+// entries need none, and a slice resumes at a different PC almost every time,
+// so the table's density decides how often a resume misses the CPU caches.
+struct CachedPages {
+    const NdsStaticValidation* validation = nullptr;
+    const uint32_t* generation_ptr[4]{};
+    uint32_t generation[4]{};
+    uint32_t page_addr[4]{};
+};
+struct alignas(32) CachedStaticLookup {
     uint32_t pc = 0u;
-    uint8_t page_count = 0u;
+    uint32_t dispatch_epoch = 0u;
+    void (*fn)(void) = nullptr;
+    CachedPages* pages = nullptr;  // owned by g_cached_pages, reused by the slot
+    uint32_t live_bank_serial = 0u;
+    uint8_t page_count = 0u;       // nonzero exactly for validated entries
     uint8_t thumb = 0u;
     uint8_t occupied = 0u;
-    void (*fn)(void) = nullptr;
-    const NdsStaticValidation* validation = nullptr;
-    uint32_t live_bank_serial = 0u;
-    uint32_t dispatch_epoch = 0u;
-    uint32_t page_addr[4]{};
-    uint32_t generation[4]{};
-    const uint32_t* generation_ptr[4]{};
+    void clear() {
+        CachedPages* const keep = pages;
+        *this = {};
+        pages = keep;
+    }
 };
-static_assert(offsetof(CachedStaticLookup, generation_ptr) == 64u);
-static_assert(sizeof(CachedStaticLookup) == 128u);
+static_assert(sizeof(CachedStaticLookup) == 32u);
+std::deque<CachedPages> g_cached_pages;
 std::array<std::array<CachedStaticLookup, kDispatchCacheSize>, 2>
     g_dispatch_cache{};
 
 void clear_dispatch_cache_cpu(unsigned cpu) {
-    CachedStaticLookup empty{};
     for (CachedStaticLookup& slot : g_dispatch_cache[cpu & 1u])
-        slot = empty;
+        slot.clear();
 }
 
 void clear_dispatch_cache_all() {
@@ -327,7 +346,7 @@ struct TailDispatchState {
     uint32_t target_pc = 0u;
     // Link slot carried across the tail hand-off so the enclosing dispatch
     // loop can take the linked fast path for the fall-through target
-    // instead of re-probing the 8 MiB lookup cache.
+    // instead of re-probing the 2 MiB lookup cache.
     NdsLinkSlot* linked = nullptr;
     int cpu = 0;
     bool pending = false;
@@ -427,10 +446,10 @@ bool cached_lookup_live(const CachedStaticLookup& cached) {
     // inside the cache line instead of chasing entry->validation.
     if (cached.page_count == 0u) return true;
     for (uint32_t i = 0; i < cached.page_count; ++i) {
-        const uint32_t live_generation = cached.generation_ptr[i]
-            ? *cached.generation_ptr[i]
-            : bus_exec_page_generation(cached.page_addr[i]);
-        if (live_generation != cached.generation[i])
+        const uint32_t live_generation = cached.pages->generation_ptr[i]
+            ? *cached.pages->generation_ptr[i]
+            : bus_exec_page_generation(cached.pages->page_addr[i]);
+        if (live_generation != cached.pages->generation[i])
             return false;
     }
     return true;
@@ -438,18 +457,19 @@ bool cached_lookup_live(const CachedStaticLookup& cached) {
 
 bool cache_page_generation(CachedStaticLookup& slot, uint32_t page) {
     for (uint32_t i = 0; i < slot.page_count; ++i) {
-        if (slot.page_addr[i] == page) return true;
+        if (slot.pages->page_addr[i] == page) return true;
     }
     if (slot.page_count >= 4u) return false;
+    if (!slot.pages) slot.pages = &g_cached_pages.emplace_back();
     const uint32_t index = slot.page_count++;
-    slot.page_addr[index] = page;
+    slot.pages->page_addr[index] = page;
     if (page - 0x02000000u < 0x01000000u && g_busf_main.gen) {
         const uint32_t offset = page & g_busf_main.mask;
-        slot.generation_ptr[index] =
+        slot.pages->generation_ptr[index] =
             g_busf_main.gen + (offset >> 12u);
-        slot.generation[index] = *slot.generation_ptr[index];
+        slot.pages->generation[index] = *slot.pages->generation_ptr[index];
     } else {
-        slot.generation[index] = bus_exec_page_generation(page);
+        slot.pages->generation[index] = bus_exec_page_generation(page);
     }
     return true;
 }
@@ -493,7 +513,9 @@ const CachedStaticLookup* lookup_static_cached_impl(const CpuCtx& c,
                                                     uint32_t pc, bool thumb) {
     auto& cache = g_dispatch_cache[g_nds_active];
     CachedStaticLookup& slot =
-        cache[((pc >> 1u) ^ (pc >> 13u) ^ uint32_t{thumb}) &
+        // Neighboring ARM instructions use neighboring slots. The odd half of
+        // a Thumb pair lives in the other half of the table.
+        cache[((pc >> 2u) ^ (pc >> 14u) ^ ((pc & 2u) << 14u)) &
               (kDispatchCacheSize - 1u)];
     if (slot.occupied && slot.dispatch_epoch == c.dispatch_epoch &&
         slot.pc == pc && slot.thumb == uint8_t{thumb} &&
@@ -529,27 +551,28 @@ const CachedStaticLookup* lookup_static_cached_impl(const CpuCtx& c,
     // rejected chain against the union of its backing-page generations; this
     // prevents an FMV/current overlay generation from re-hashing every stale
     // cached candidate on every interpreted instruction.
-    slot = {};
+    slot.clear();
     slot.pc = pc;
     slot.thumb = static_cast<uint8_t>(thumb);
     slot.dispatch_epoch = c.dispatch_epoch;
     const DispatchEntry* const candidate = hit ? hit : inactive_candidate;
     slot.fn = hit ? hit->fn : nullptr;
-    slot.validation = candidate ? candidate->validation : nullptr;
+    const NdsStaticValidation* const validation =
+        candidate ? candidate->validation : nullptr;
     slot.live_bank_serial = hit
         ? live_overlay_candidate_serial(g_nds_active, hit)
         : 0u;
     slot.occupied = 1u;
     if (!hit && candidate_count > 1u) {
         if (!cache_rejected_candidate_chain(c, pc, thumb, slot)) {
-            slot = {};
+            slot.clear();
             return nullptr;
         }
-    } else if (slot.validation &&
-               !cache_validation_pages(slot, slot.validation)) {
-        slot = {};
+    } else if (validation && !cache_validation_pages(slot, validation)) {
+        slot.clear();
         return nullptr;
     }
+    if (slot.page_count) slot.pages->validation = validation;
     return hit ? &slot : nullptr;
 }
 
@@ -569,66 +592,19 @@ const CachedStaticLookup* lookup_static_cached(const CpuCtx& c, uint32_t pc,
     return nullptr;
 }
 
-bool arm_static_guard(const NdsStaticValidation* validation,
-                      StaticExecutionGuard& guard) {
-    guard.reset();
-    if (!validation) return true;
-    guard.validation = validation;
-    auto add_page = [&](uint32_t page) {
-        for (uint32_t i = 0u; i < guard.page_count; ++i) {
-            if (guard.page_addr[i] == page) return true;
-        }
-        if (guard.page_count >= 4u) return false;
-        const uint32_t i = guard.page_count++;
-        guard.page_addr[i] = page;
-        // Main RAM's generation storage is stable for a runtime instance.
-        // Keep the exact counter used by the dispatch cache so every nested
-        // static return does not resolve the same virtual page again.
-        guard.generation_ptr[i] = nullptr;
-        if (page - 0x02000000u < 0x01000000u && g_busf_main.gen) {
-            const uint32_t offset = page & g_busf_main.mask;
-            guard.generation_ptr[i] =
-                g_busf_main.gen + (offset >> 12u);
-            guard.generation[i] = *guard.generation_ptr[i];
-        } else {
-            guard.generation[i] = bus_exec_page_generation(page);
-        }
-        return true;
-    };
-    return for_each_validation_range(
-        validation, [&](const NdsStaticValidationRange& range) {
-            if (!range.expected || range.size == 0u) return false;
-            const uint64_t end = uint64_t{range.addr} + range.size;
-            if (end > 0x1'0000'0000ull) return false;
-            const uint32_t first_page = range.addr & ~0xFFFu;
-            const uint32_t last_page =
-                static_cast<uint32_t>(end - 1u) & ~0xFFFu;
-            for (uint32_t page = first_page;; page += 4096u) {
-                if (!add_page(page)) return false;
-                if (page == last_page) break;
-            }
-            return true;
-        });
-}
-
 bool cached_static_guard(const CachedStaticLookup& cached,
                          StaticExecutionGuard& guard) {
     guard.reset();
-    if (!cached.validation) return true;
+    if (cached.page_count == 0u) return true;
     // lookup_static_cached() just proved this exact slot live using these
     // generation values. Copy that validated snapshot into the active guard
     // instead of resolving and rereading the same pages a second time.
-    // Fall back to the reference builder if a future cache representation
-    // does not carry the complete guard snapshot.
-    if (cached.page_count == 0u || cached.page_count > 4u)
-        return arm_static_guard(cached.validation, guard);
-
-    guard.validation = cached.validation;
+    guard.validation = cached.pages->validation;
     guard.page_count = cached.page_count;
     for (uint32_t i = 0; i < cached.page_count; ++i) {
-        guard.page_addr[i] = cached.page_addr[i];
-        guard.generation[i] = cached.generation[i];
-        guard.generation_ptr[i] = cached.generation_ptr[i];
+        guard.page_addr[i] = cached.pages->page_addr[i];
+        guard.generation[i] = cached.pages->generation[i];
+        guard.generation_ptr[i] = cached.pages->generation_ptr[i];
     }
     return true;
 }
@@ -677,7 +653,7 @@ struct LinkGuard {
 struct StaticGuardScope {
     StaticExecutionGuard active;
     StaticExecutionGuard* saved;
-    StaticGuardScope() : saved(g_static_guard) { g_static_guard = nullptr; }
+    StaticGuardScope() : saved(g_static_guard) { set_static_guard(nullptr); }
     ~StaticGuardScope() {
         // A nested static call may write through an alias of its caller's
         // backing page. Revalidate the saved guard once on unwind so that
@@ -686,7 +662,7 @@ struct StaticGuardScope {
             !refresh_guard_after_generation_change(*saved)) {
             saved->invalidated = true;
         }
-        g_static_guard = saved;
+        set_static_guard(saved);
         if (saved && saved->invalidated) request_yield_poll();
     }
     // Split in two so the dispatch-cost sampler can close its region between
@@ -699,7 +675,7 @@ struct StaticGuardScope {
         if (!hit || !hit->fn ||
             !cached_static_guard(*hit, active))
             return false;
-        g_static_guard = &active;
+        set_static_guard(&active);
         ready = hit->fn;
         return true;
     }
@@ -719,7 +695,7 @@ struct StaticGuardScope {
                 active.generation_ptr[i] = guard->generation_ptr[i];
             }
         }
-        g_static_guard = &active;
+        set_static_guard(&active);
         ready = fn;
         return true;
     }
@@ -735,7 +711,7 @@ struct StaticGuardScope {
 // ── B2 validated direct linking ──────────────────────────────────────
 // A link slot holds one literal transfer's already-resolved target in the
 // CALLER's data. It replaces the g_dispatch_cache probe (a direct-mapped
-// 8 MiB-per-CPU table, i.e. a near-certain cache + TLB miss pair on every
+// 2 MiB-per-CPU table, i.e. a near-certain cache + TLB miss pair on every
 // hot dispatch) with a compare against storage the callsite has just
 // touched. It replaces NOTHING else: the guest-visible sequence -- LR/R15
 // publication by the emitted code, the content guard, the generation
@@ -860,11 +836,11 @@ void link_slot_fill(NdsLinkSlot* slot, const CachedStaticLookup* hit) {
     slot->guard = nullptr;
     slot->key = 0u;
     if (!hit || !hit->fn) return;
-    if (hit->validation) {
+    if (hit->page_count) {
         // Only the complete snapshot is linkable. A cache entry that could
         // not record its pages falls back to the dispatcher forever, which
         // is correct and rare.
-        if (hit->page_count == 0u || hit->page_count > 4u) return;
+        if (hit->page_count > 4u) return;
         // A validated target re-resolves every time the guest writes its
         // backing pages, and each resolve wants a fresh snapshot. Cap the
         // pool so a churning overlay cannot grow it without bound between
@@ -873,13 +849,13 @@ void link_slot_fill(NdsLinkSlot* slot, const CachedStaticLookup* hit) {
         if (g_link_guards.size() >= kLinkGuardCap) return;
         g_link_guards.emplace_back();
         LinkGuard& guard = g_link_guards.back();
-        guard.validation = hit->validation;
+        guard.validation = hit->pages->validation;
         guard.serial = hit->live_bank_serial;
         guard.page_count = hit->page_count;
         for (uint32_t i = 0u; i < hit->page_count; ++i) {
-            guard.page_addr[i] = hit->page_addr[i];
-            guard.generation[i] = hit->generation[i];
-            guard.generation_ptr[i] = hit->generation_ptr[i];
+            guard.page_addr[i] = hit->pages->page_addr[i];
+            guard.generation[i] = hit->pages->generation[i];
+            guard.generation_ptr[i] = hit->pages->generation_ptr[i];
         }
         slot->guard = &guard;
     }
@@ -1332,6 +1308,11 @@ void publish_fast_limit() {
         g_nds_insn_stop ||                  // exact-index observer armed
         nds_event_break_hit() ||            // debug event break already fired
         nds_cpu_halted(g_nds_active) ||     // resumable hardware sleep
+        // Inputs the optimized banks fold per straight run (bank_fast.h).
+        g_insn_hook_armed || g_runtime_deep_trace ||
+        g_runtime_live_transfer_trace || !g_cp15_class_ready ||
+        g_arm9_code_pub_gen != g_cp15_timing_generation ||
+        g_arm9_itcm_code_limit > 0x02000000u ||
         nds_dma_cpu_stalled(g_nds_active) ||  // DMA owns this CPU's bus slot
         g_nds_irq_pending_cache[g_nds_active] != 0u) {  // IRQ due at next tick
         g_nds_fast_limit = 0u;
@@ -1579,6 +1560,8 @@ extern "C" void arm_set_nzcv_sbc(uint32_t a, uint32_t b, uint32_t ci, uint32_t r
 // the FIRST loop iteration only. It short-circuits the lookup-cache probe
 // and nothing else; a slot that is stale, mode-mismatched, or whose backing
 // pages moved simply is not used, and the ordinary lookup then refills it.
+extern "C" unsigned rush_super_dispatch_qa(unsigned, unsigned*);
+extern "C" bool rush_qol_moves_pending();
 namespace {
 // Native Extra Zone ring draw iterates four live lists, using two 16x16
 // BAC animators at manager+0 and manager+0x48. Their 0x4000 flag
@@ -1669,6 +1652,23 @@ void runtime_dispatch_impl(uint32_t target_pc, NdsLinkSlot* linked) {
             ++g_nds_dispatch_stats[g_nds_active].dispatch_slice_yield;
             g_cpu.R[15] = pc;
             return;
+        }
+        // QA only: private Super Sonic redirect, only at the two exact USA
+        // native entries. Original damage/boost are untouched while inactive.
+        if (!thumb && g_nds_active == NDS_ARM9 && (pc == 0x023492f0u || pc == 0x023466e8u || pc == 0x0204b7ecu || (pc == 0x0234a288u && rush_qol_moves_pending()))) {
+            const unsigned superAction = rush_super_dispatch_qa(pc,g_cpu.R);
+            if(superAction==1u) {
+                const uint32_t lr=g_cpu.R[14]; g_cpu.R[15]=lr&((lr&1u)?~1u:~3u);
+                if(lr&1u)g_cpu.cpsr|=CPSR_T_BIT;else g_cpu.cpsr&=~CPSR_T_BIT;
+                cost_region.close(); runtime_tick(arm9_refill_cycles(lr));
+                if(runtime_unwinding()||runtime_call_should_return(g_cpu.R[15]))return;
+                runtime_live_transfer(pc,lr,NDS_LIVE_TRANSFER_BX);
+                target_pc=lr;linked=nullptr;continue;
+            }
+            if(superAction==4u){pc=0x0204b7ecu;target_pc=pc;linked=nullptr;} else if(superAction==2u){pc=0x02346b10u;target_pc=pc;linked=nullptr;} else if(superAction==3u){target_pc=0x023492f0u;linked=nullptr;continue;}
+            else if(superAction==5u){pc=0x02348ca8u;target_pc=pc;linked=nullptr;}
+            else if(superAction==6u){pc=0x0234a878u;target_pc=pc;linked=nullptr;}
+            else if(superAction==7u){pc=0x0234ac58u;target_pc=pc;linked=nullptr;}
         }
         // CPSR.T owns the instruction-set state. Some interpreted BX/POP paths
         // preserve the interworking bit in their target value; generated bank
@@ -2278,7 +2278,7 @@ extern "C" void runtime_init(void*) {
         ctx.dispatch_epoch = 1u;
         ctx.exc_base = 0u;
     }
-    g_static_guard = nullptr;
+    set_static_guard(nullptr);
     clear_dispatch_cache_all();
     // dispatch_epoch restarts at 1 on reset, so the per-CPU epoch alone
     // cannot distinguish a pre-reset slot from a post-reset one. The link
@@ -2335,7 +2335,7 @@ bool runtime_savestate_import(const NdsRuntimeSaveState& in,
 
 void runtime_savestate_invalidate_host_caches() {
     request_yield_poll();
-    g_static_guard = nullptr;
+    set_static_guard(nullptr);
     clear_dispatch_cache_all();
     link_epoch_bump();
 }

@@ -10,6 +10,7 @@ def patch_banks(directory):
 
     patch_pause_menu(directory)
     patch_options_sound(directory)
+    patch_restart_pause(directory)
 
     # The transform movie normally alternates two clamped camera targets.
     # Substitute only the local target Y inside G3i_LookAt_, after its load.
@@ -127,3 +128,28 @@ def patch_options_sound(directory):
             _bxt_02036E90 = 0x02052105u;
         }
     }"""), encoding="utf8", newline="\n")
+
+
+def patch_restart_pause(directory):
+    # Exact USA pause execution, after native yield checks. The Windows host
+    # changes no guest RAM; a confirmed ticket can choose the native fade and
+    # redirect only its teardown callback. Non-Windows banks are unchanged.
+    sites = (
+        ("    uint32_t _rn_020557A4 = g_cpu.R[0];", "rush_restart_pause_accept", "    _rn_020557A4 |= rush_restart_pause_accept(g_cpu.R);"),
+        ("    g_cpu.R[0] = _v_020557AC;", "rush_restart_pause_row", "    g_cpu.R[0] = rush_restart_pause_row(g_cpu.R, g_cpu.R[0]);"),
+        ("    g_cpu.R[0] = _v_0205563C;", "rush_restart_pause_callback", "    g_cpu.R[0] = rush_restart_pause_callback(g_cpu.R, g_cpu.R[0]);"),
+    )
+    for anchor, name, call in sites:
+        matches = []
+        for source in directory.glob("sonic_arm9_main_*.c"):
+            code = source.read_text(encoding="utf8")
+            if anchor in code:
+                matches.append((source,code))
+        if len(matches)!=1 or matches[0][1].count(anchor)!=1:
+            raise ValueError("USA restart pause anchor missing or ambiguous: "+name)
+        source,code=matches[0]
+        if name+"(" in code:
+            continue
+        signature="const unsigned*" if name=="rush_restart_pause_accept" else "const unsigned*,unsigned"
+        insertion="\n#ifdef _WIN32\n    { extern unsigned "+name+"("+signature+");\n"+call+" }\n#endif"
+        source.write_text(code.replace(anchor,anchor+insertion),encoding="utf8",newline="\n")

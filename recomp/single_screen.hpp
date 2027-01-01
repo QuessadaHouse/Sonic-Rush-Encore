@@ -2,6 +2,9 @@
 extern const uint32_t* android_map_portrait(int,int&);
 extern const uint32_t* android_map_landscape(int&,int&,const uint32_t*&);
 extern bool android_world_black();
+#ifdef _WIN32
+extern const uint32_t* rush_boss_super_fx_qa(const uint32_t*,int,unsigned);
+#endif
 // The original detector samples Sonic's nameplate and zone label. Blaze
 // uses a different palette for both. Require the entire matching pair
 // and every common frame pixel, including the retry fade guard colors.
@@ -133,6 +136,31 @@ class SingleScreen {
             return;
         }
     }
+    // Draw the installed release on the root menu in native canvas pixels.
+    static void menuVersion(uint32_t* out,int width,int height) {
+        static constexpr const char* version="V1.2.0";
+        static constexpr unsigned glyphs[]={
+            0b101101101101010u, // V
+            0b010110010010111u, // 1
+            0b000000000000010u, // .
+            0b111001111100111u, // 2
+            0b111101101101111u  // 0
+        };
+        const int scale=2, count=6, boxW=count*8+10, boxH=18;
+        if(width<boxW || height<boxH) return;
+        const int x0=width-boxW-6,y0=height-boxH-5;
+        for(int y=0;y<boxH;++y)
+            std::fill_n(out+(y0+y)*width+x0,boxW,0xff182039u);
+        for(int i=0;i<count;++i) {
+            const char c=version[i];
+            const unsigned index=c=='V'?0:c=='1'?1:c=='.'?2:c=='2'?3:4;
+            const unsigned bits=glyphs[index];
+            for(int y=0;y<5;++y) for(int x=0;x<3;++x)
+                if(bits & (1u<<(14-y*3-x)))
+                    for(int dy=0;dy<scale;++dy) for(int dx=0;dx<scale;++dx)
+                        out[(y0+4+y*scale+dy)*width+x0+5+i*8+x*scale+dx]=0xffffffffu;
+        }
+    }
     void menuColumns(const uint32_t* fg,const uint32_t* top,int width) {
         mapWidth=width;
         menuCenter=width-std::min(width/4,130);
@@ -173,6 +201,7 @@ class SingleScreen {
             const int dy=back?y+menuRows-128:y+menuTop;
             if(dx<width && dy<menuRows) out[dy*width+dx]=pixel|0xff000000u;
         }
+        menuVersion(out,width,menuRows);
     }
 
     static uint32_t fadeFromWhite(uint32_t color,unsigned opacity) {
@@ -276,6 +305,7 @@ class SingleScreen {
         if(fadeStep<16) for(int i=0;i<mapWidth*carouselRows;i++)
             out[i]=fadeFromWhite(out[i],fadeStep);
     }
+    bool loadingBossActFromMap=false;
     int previous=-1;
     uint32_t extraCameraWork=0;
     std::array<std::vector<uint32_t>,2> extraCameraWide;
@@ -594,6 +624,12 @@ class SingleScreen {
     }
 public:
     int menuHeight() const { return carouselRows?carouselRows:mapSpan?mapRows:menuCenter?menuRows:H; }
+    // Where native 3D column/row 0 falls on the character carousel.
+    bool carousel3D(int& x,int& y) const {
+        if(!menuCenter || carouselRows<=0) return false;
+        x=menuCenter-W/2; y=menuTop;
+        return true;
+    }
     // Preserve white loading frames between the native LCD and wide cards.
     // Call only after ruling out an expanded world or a composed menu.
     // Cinematic-only fallback for an incomplete panorama or fixed art.
@@ -910,7 +946,12 @@ public:
         nds_gpu2d_set_sonic_panorama(panorama,panoramaLcds,
                                     panorama!=NdsSonicPanorama::None?span:W,0);
         if(panorama==NdsSonicPanorama::WorldMap) nds_gpu2d_set_sonic_world_map(sceneWork);
-        if(automatic && next==SonicScene::Other && previous>=0 && !recoveredBossFocus) lcd=previous;
+        const bool fromMap=scene==SonicScene::ZoneActSelect || scene==SonicScene::ZoneMap ||
+            scene==SonicScene::ZoneDialog || scene==SonicScene::ZonePause;
+        loadingBossActFromMap=next==SonicScene::Other && bus_debug_read8(9,0x022c457du)==2u &&
+            (fromMap || loadingBossActFromMap);
+        const bool loadingBossAct=loadingBossActFromMap;
+        if(automatic && next==SonicScene::Other && previous>=0 && !recoveredBossFocus && !loadingBossAct) lcd=previous;
         // The map task resumes one scanout before the Act Select LCD
         // finishes fading. Arm the panorama above, but present that final
         // panel at its original size on both confirmation and Back.
@@ -1083,7 +1124,11 @@ public:
                 if(arena) {
                     mapWidth=published;
                     auto* out=mapCanvas.data();
-                    std::copy_n(backdrop,published*H,out);
+                    const uint32_t* arenaPixels=backdrop;
+#ifdef _WIN32
+                    if(next==SonicScene::BossBattle)arenaPixels=rush_boss_super_fx_qa(backdrop,lcd,published);
+#endif
+                    std::copy_n(arenaPixels,published*H,out);
                     const auto* status=lcd?top:bottom;
                     if(showBossPanel(status)) {
 #ifdef _WIN32

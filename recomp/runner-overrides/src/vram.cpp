@@ -290,12 +290,13 @@ void copy_slot_space(uint8_t* dst, const uint16_t* masks, unsigned slots,
 
 } // namespace
 
+void rush_super_texture_overlay_qa(bool, uint8_t*);
 void nds_vram_copy_texture(uint8_t* dst) {
-    copy_slot_space(dst, g_texture.data(), 4, 0x20000u);
+    copy_slot_space(dst, g_texture.data(), 4, 0x20000u); rush_super_texture_overlay_qa(false,dst);
 }
 
 void nds_vram_copy_texpal(uint8_t* dst) {
-    copy_slot_space(dst, g_texpal.data(), 8, 0x4000u);
+    copy_slot_space(dst, g_texpal.data(), 8, 0x4000u); rush_super_texture_overlay_qa(true,dst);
 }
 
 uint64_t nds_vram_texture_generation() { return g_texture_generation; }

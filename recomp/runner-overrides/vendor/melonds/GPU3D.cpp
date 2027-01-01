@@ -27,6 +27,40 @@
 #include "Platform.h"
 #include "GPU3D.h"
 #include "gpu2d.h"
+#include "EncoreHoverProvenance.h"
+#include <new>
+extern "C" void rush_hover_identity_reset_qa();
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+extern "C" bool rush_hover_capture_absent_qa();
+extern "C" void rush_hover_native_cal_line_qa(const uint32_t* line,unsigned width,unsigned y){auto& f=encore_hover_mesh::offscreen();f.compare(line,width,y);f.compareIdentity(line,width,y);}
+extern "C" bool rush_hover_playable_qa(){return encore_hover_mesh::quietPlayable();}
+extern "C" bool rush_hover_mixed_identity_exact_qa(uint32_t t,uint32_t c,uint32_t a,unsigned z,bool required){auto& f=encore_hover_mesh::offscreen();return !required||f.identityExact(t,c,a,z);}
+extern "C" bool rush_hover_native_margins_untouched_qa();
+extern "C" bool rush_hover_host_take_qa(uint32_t* pixels,uint32_t owner,uint32_t clock,unsigned stage,uint32_t* token,bool* mixed){
+ if(!encore_hover_mesh::presentationEnabled()||!pixels||!token||!mixed)return false;
+ auto& f=encore_hover_mesh::offscreen();if(!f.readyToken||f.readyOwner!=owner||f.readyClock!=clock||f.readyStage!=stage)return false;
+ // 256 actor surface only: original margins remain untouched. Reject any
+ // nontransparent edge, opaque native clear, or current native guard band.
+ if(!rush_hover_native_margins_untouched_qa()||(!f.readyMixed&&!margins::samples.empty())){f.invalidateImage();return false;}
+ const uint32_t* img=f.surface.pixels();if(!f.readyMixed){for(unsigned y=0;y<192;++y)if((img[256*y]|img[256*y+255])&0x1f000000u){f.invalidateImage();return false;}
+ for(unsigned x=0;x<256;++x)if((img[x]|img[191*256+x])&0x1f000000u){f.invalidateImage();return false;}}
+ std::copy_n(img,256*192,pixels);*token=f.readyToken;*mixed=f.readyMixed;if(*mixed&&!f.requiresIdentity(*token,clock,owner,stage)){f.invalidateImage();return false;}f.invalidateImage();return true;
+}
+#endif
+
+extern "C" uint32_t rush_hover_prov_begin_qa(uint32_t a,uint32_t c,uint32_t z,uint32_t k,uint32_t j,uint32_t m){return encore_hover_probe::enabled()?encore_hover_probe::probe.start(a,c,z,k,j,m):0;}
+extern "C" uint32_t rush_hover_prov_alt_begin_qa(uint32_t a,uint32_t c,uint32_t z,uint32_t k,uint32_t j,uint32_t m,uint32_t f){return encore_hover_probe::enabled()?encore_hover_probe::probe.startAlternate(a,c,z,k,j,m,f):0;}
+extern "C" void rush_hover_prov_end_qa(uint32_t t,bool valid){if(encore_hover_probe::enabled())encore_hover_probe::probe.close(t,valid);}
+static std::array<uint32_t,9> g_bossSuperFxBox{};
+extern "C" uint32_t rush_super_boss_fx_begin_qa(uint32_t actor,uint32_t clock,uint32_t stage,uint32_t character,uint32_t model,uint32_t serial){
+    if(!serial||!encore_hover_probe::enabled()||!encore_hover_probe::playableMode()||
+       (stage>>8)!=2u||(stage&255u)>=8u||!(0xfbu&(1u<<(stage&255u)))||character>1)return 0;
+    return encore_hover_probe::probe.start(actor,clock,stage,character,0,model,serial);
+}
+extern "C" bool rush_super_boss_fx_box_qa(uint32_t* out){
+    if(!out||!g_bossSuperFxBox[0])return false;
+    std::copy(g_bossSuperFxBox.begin(),g_bossSuperFxBox.end(),out);return true;
+}
 
 namespace melonDS
 {
@@ -190,6 +224,8 @@ void GPU3D::ResetRenderingState() noexcept
 
 void GPU3D::Reset() noexcept
 {
+    g_bossSuperFxBox={};
+    if(encore_hover_probe::enabled()){encore_hover_probe::probe.reset();rush_hover_identity_reset_qa();}
     CmdFIFO.Clear();
     CmdPIPE.Clear();
 
@@ -593,6 +629,8 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
     file->Var32(&TexParam);
     file->Var32(&TexPalette);
     RenderFrameIdentical = false;
+    if(!file->Saving)g_bossSuperFxBox={};
+    if(!file->Saving&&encore_hover_probe::enabled()){encore_hover_probe::probe.reset(CmdFIFO.Level()+CmdPIPE.Level()+CmdStallQueue.Level());rush_hover_identity_reset_qa();}
     if (softRenderer && softRenderer->IsThreaded())
     {
         softRenderer->EnableRenderThread();
@@ -980,6 +1018,19 @@ int ClipPolygon(GPU3D& gpu, Vertex* vertices, int nverts, int clipstart)
 }
 
 #include "margins-landing.inc"
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+extern "C" bool rush_hover_native_margins_untouched_qa(){
+    if(margins::replacementCenter)return false;
+    if(margins::samples.empty())return true;
+    const auto& f=border::display;
+    if(f.hoverOverflow||!f.hoverPackets)return false;
+    unsigned packets=0;
+    // Native guard-band output is preserved verbatim only when NONE of
+    // its actual accepted packets belongs to the substituted body.
+    for(const auto& bin:f.bins)for(const auto& p:bin.packets){if(p.hoverToken)return false;++packets;}
+    return packets==f.hoverPackets;
+}
+#endif
 bool ClipCoordsEqual(Vertex* a, Vertex* b)
 {
     return a->Position[0] == b->Position[0] &&
@@ -1055,6 +1106,7 @@ void GPU3D::SubmitPolygon() noexcept
     int lastpolyverts = 0;
 
     int nverts = PolygonMode & 0x1 ? 4:3;
+    const uint32_t hoverTag=encore_hover_probe::enabled()?encore_hover_probe::probe.polygon(unsigned(nverts)):0;
     int prev, next;
 
     // submitting a polygon starts the polygon pipeline
@@ -1213,7 +1265,7 @@ void GPU3D::SubmitPolygon() noexcept
                 clippedvertices[i].Position[axis]=s32(int64_t(clippedvertices[i].Position[axis])*margins::bossScale/100);
     }
     if (margins::active && !Viewport[0] && !Viewport[3] && Viewport[4]==256 && Viewport[5]==192)
-        border::capture(*this,clippedvertices,nverts,CurPolygonAttr,TexParam,TexPalette,FlushAttributes,facingview);
+        border::capture(*this,clippedvertices,nverts,CurPolygonAttr,TexParam,TexPalette,FlushAttributes,facingview,hoverTag);
     nverts = ClipPolygon<true>(*this, clippedvertices, nverts, clipstart);
     if (nativeTeamAperture) {
         // These original vertices were kept in the DS clip space. After
@@ -1376,6 +1428,7 @@ void GPU3D::SubmitPolygon() noexcept
     poly->Attr = CurPolygonAttr;
     poly->TexParam = TexParam;
     poly->TexPalette = TexPalette;
+    if(encore_hover_probe::enabled()) encore_hover_probe::probe.accepted(hoverTag,CurRAMBank,NumPolygons-1,CurPolygonAttr,TexParam,TexPalette);
 
     poly->Degenerate = false;
     poly->Type = 0;
@@ -1596,6 +1649,16 @@ void GPU3D::SubmitVertex() noexcept
     }
 
     vertextrans->Clipped = false;
+    if(encore_hover_probe::enabled()) {encore_hover_probe::probe.vertex(VertexNumInPoly,PosMatrix,ProjMatrix,ClipMatrix,Viewport);
+        const bool actualWide=GuestWideProjection||fit_special_sky||fit_ascent_glow||nativeTeamAperture;
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+        if(encore_hover_mesh::offscreenEnabled()){
+          const auto token=encore_hover_probe::probe.command;
+          if(token&&!encore_hover_probe::probe.stats[token].bossFxSerial){encore_hover_mesh::Matrix q{};std::array<uint32_t,6> vp{};std::copy_n(ProjMatrix,16,q.begin());std::copy_n(Viewport,6,vp.begin());encore_hover_mesh::offscreen().collector.vertex(token,q,vp,StageViewInverseX,StageViewInverseY,RenderWidth,actualWide,ClipMatrix[3]||ClipMatrix[7]||ClipMatrix[11]);}
+        }
+#endif
+        encore_hover_probe::probe.matrixVertex(CurVertex,PosMatrix,VecMatrix,ProjMatrix,ClipMatrix,Viewport,StageViewInverseX,StageViewInverseY,RenderWidth,actualWide,CurPolygonAttr,TexParam,TexPalette,*vertextrans,VertexColor);
+    }
 
     VertexNum++;
     VertexNumInPoly++;
@@ -1626,12 +1689,14 @@ void GPU3D::SubmitVertex() noexcept
             Vertex tmp = TempVertexBuffer[1];
             TempVertexBuffer[1] = TempVertexBuffer[0];
             TempVertexBuffer[0] = tmp;
+            if(encore_hover_probe::enabled()) encore_hover_probe::probe.swapVerts(0,1);
 
             VertexNumInPoly = 2;
             SubmitPolygon();
             NumConsecutivePolygons++;
 
             TempVertexBuffer[1] = TempVertexBuffer[2];
+            if(encore_hover_probe::enabled()) encore_hover_probe::probe.copyVert(1,2);
         }
         else if (VertexNumInPoly == 3)
         {
@@ -1641,6 +1706,7 @@ void GPU3D::SubmitVertex() noexcept
 
             TempVertexBuffer[0] = TempVertexBuffer[1];
             TempVertexBuffer[1] = TempVertexBuffer[2];
+            if(encore_hover_probe::enabled()){encore_hover_probe::probe.copyVert(0,1);encore_hover_probe::probe.copyVert(1,2);}
         }
         break;
 
@@ -1650,6 +1716,7 @@ void GPU3D::SubmitVertex() noexcept
             Vertex tmp = TempVertexBuffer[3];
             TempVertexBuffer[3] = TempVertexBuffer[2];
             TempVertexBuffer[2] = tmp;
+            if(encore_hover_probe::enabled()) encore_hover_probe::probe.swapVerts(2,3);
 
             VertexNumInPoly = 2;
             SubmitPolygon();
@@ -1657,6 +1724,7 @@ void GPU3D::SubmitVertex() noexcept
 
             TempVertexBuffer[0] = TempVertexBuffer[3];
             TempVertexBuffer[1] = TempVertexBuffer[2];
+            if(encore_hover_probe::enabled()){encore_hover_probe::probe.copyVert(0,3);encore_hover_probe::probe.copyVert(1,2);}
         }
         break;
     }
@@ -1934,6 +2002,7 @@ void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
 GPU3D::CmdFIFOEntry GPU3D::CmdFIFORead() noexcept
 {
     CmdFIFOEntry ret = CmdPIPE.Read();
+    if(encore_hover_probe::enabled()) encore_hover_probe::probe.read(ret.Command,ret.Param);
 
     if (CmdPIPE.Level() <= 2)
     {
@@ -1975,6 +2044,7 @@ void GPU3D::ExecuteCommand() noexcept
     // which is where we add the remaining cycles if any
 
     u32 paramsRequiredCount = CmdNumParams[entry.Command];
+    if(encore_hover_probe::enabled()) encore_hover_probe::probe.exec(entry.Command,paramsRequiredCount,ExecParamCount,entry.Param);
     if (paramsRequiredCount <= 1)
     {
         // fast path for command which only have a single parameter
@@ -2073,6 +2143,16 @@ void GPU3D::ExecuteCommand() noexcept
 
                 memcpy(PosMatrixStack[addr], PosMatrix, 16*4);
                 memcpy(VecMatrixStack[addr], VecMatrix, 16*4);
+                if(encore_hover_probe::enabled()) {
+                    auto& hp=encore_hover_probe::probe;hp.rootStore(MatrixMode,addr,PosMatrix,VecMatrix,ProjMatrix,Viewport);
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+                    if(encore_hover_mesh::offscreenEnabled()&&hp.command&&!hp.stats[hp.command].bossFxSerial&&addr==0&&(MatrixMode==1||MatrixMode==2)){
+                      auto& st=hp.stats[hp.command];encore_hover_mesh::GXRoot h{};h.token=hp.command;h.owner=st.owner;h.stage=uint16_t(st.stage);h.clock=st.clock;h.mode=MatrixMode;
+                      std::copy_n(PosMatrix,16,h.position.begin());std::copy_n(VecMatrix,16,h.vector.begin());std::copy_n(ProjMatrix,16,h.projection.begin());std::copy_n(Viewport,6,h.raster.viewport.begin());h.raster.width=RenderWidth;h.raster.guestWide=GuestWideProjection;h.raster.zeroDotLimit=ZeroDotWLimit;h.inverseX=StageViewInverseX;h.inverseY=StageViewInverseY;
+                      encore_hover_mesh::offscreen().collector.root(hp.command,h,st.rootWord);
+                    }
+#endif
+                }
             }
             AddCycles(16);
             break;
@@ -2282,9 +2362,25 @@ void GPU3D::ExecuteCommand() noexcept
             NumConsecutivePolygons = 0;
             LastStripPolygon = NULL;
             CurPolygonAttr = PolygonAttr;
+            if(encore_hover_probe::enabled()) {
+                auto& p=encore_hover_probe::probe;p.beginPrimitive();
+                if(p.command&&(p.stats[p.command].matrixSample
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+                     ||encore_hover_mesh::offscreenEnabled()
+#endif
+                    )){encore_hover_mesh::ShadeState state{};state.attr=CurPolygonAttr;state.useShiny=UseShininessTable;
+                    for(unsigned j=0;j<3;++j){state.diff[j]=MatDiffuse[j];state.amb[j]=MatAmbient[j];state.spec[j]=MatSpecular[j];state.emit[j]=MatEmission[j];}
+                    for(unsigned i=0;i<4;++i){state.recip[i]=SpecRecip[i];for(unsigned j=0;j<3;++j){state.lightDir[i][j]=LightDirection[i][j];state.lightColor[i][j]=LightColor[i][j];}}
+                    std::copy_n(ShininessTable,128,state.shiny.begin());p.matrixBegin(CurPolygonAttr,TexParam,TexPalette,PolygonMode,state);
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+                    if(encore_hover_mesh::offscreenEnabled()&&!p.stats[p.command].bossFxSerial){encore_hover_mesh::NativeBinding b{};b.attr=CurPolygonAttr;b.tex=TexParam;b.palette=TexPalette;b.shade=state;encore_hover_mesh::offscreen().collector.begin(p.command,p.stats[p.command].read,b);}
+#endif
+                }
+            }
             break;
 
         case 0x41: // end polygons
+            if(encore_hover_probe::enabled()) encore_hover_probe::probe.endPrimitive();
             VertexPipelineCmdDelayed8();
             // TODO: research this?
             // it doesn't seem to have any effect whatsoever, but
@@ -2736,6 +2832,36 @@ void GPU3D::VBlank() noexcept
 
         if (FlushRequest)
         {
+            g_bossSuperFxBox={};
+            if(encore_hover_probe::enabled()){
+                auto& p=encore_hover_probe::probe;
+                // Stable native final screen coordinates, before tagged RAM bank
+                // becomes writable again. No host camera estimate or RAM pose.
+                if(RenderingEnabled&&!AbortFrame&&!p.bad&&RenderWidth>=256&&RenderWidth<=512&&NumPolygons<=2048){
+                    uint32_t token=0,count=0;int l=512,t=192,r=-1,b=-1;bool valid=true;
+                    for(unsigned i=0;i<NumPolygons&&valid;++i){
+                        const auto id=p.polyTags[i];if(!id)continue;
+                        if(id>p.next||!p.stats[id].bossFxSerial){valid=false;break;}
+                        if(token&&id!=token){valid=false;break;}token=id;++count;
+                        const auto& q=CurPolygonRAM[i];
+                        if(q.NumVertices<3||q.NumVertices>10){valid=false;break;}
+                        for(unsigned k=0;k<q.NumVertices;++k){
+                            const auto* v=q.Vertices[k];if(!v||v->FinalPosition[0]>=RenderWidth||v->FinalPosition[1]>=192){valid=false;break;}
+                            const int x=int(v->FinalPosition[0]),y=int(v->FinalPosition[1]);
+                            l=std::min(l,x);r=std::max(r,x);t=std::min(t,y);b=std::max(b,y);
+                        }
+                    }
+                    if(valid&&token&&l>=2&&t>=2&&r<int(RenderWidth)-2&&b<190&&r-l>=7&&r-l<=96&&b-t>=7&&b-t<=96){
+                        const auto& s=p.stats[token];
+                        if(s.closed&&s.valid&&!s.mixed&&s.queued==s.read&&s.accepted==count&&s.begin&&s.begin==s.end&&s.rootCount==1)
+                            g_bossSuperFxBox={s.owner,s.stage,s.bossFxSerial,s.clock,RenderWidth,uint32_t(l),uint32_t(t),uint32_t(r),uint32_t(b)};
+                    }
+                }
+                p.latch(CurRAMBank,NumPolygons);
+            }
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+            if(encore_hover_mesh::offscreenEnabled()){auto& f=encore_hover_mesh::offscreen();f.flush=FlushAttributes;f.latchedCaptureAbsent=rush_hover_capture_absent_qa();}
+#endif
             CurRAMBank = CurRAMBank?0:1;
             CurVertexRAM = &VertexRAM[CurRAMBank ? 6144 : 0];
             CurPolygonRAM = &PolygonRAM[CurRAMBank ? 2048 : 0];
@@ -2745,14 +2871,94 @@ void GPU3D::VBlank() noexcept
             NumOpaquePolygons = 0;
 
             FlushRequest = 0;
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+            if(encore_hover_mesh::playableEnabled()){
+                const bool idle=CmdFIFO.Level()==0&&CmdPIPE.Level()==0&&CmdStallQueue.Level()==0&&NumCommands==0&&ExecParamCount==0;
+                encore_hover_probe::probe.retirePlayableEpoch(idle);
+            }
+#endif
         }
     }
 }
 
+namespace {
+struct HoverIdentitySurface {
+ std::unique_ptr<SoftRenderer> soft;
+ std::array<Polygon,2048> polygons{};
+ std::array<Vertex,2048*10> vertices{};
+ std::array<Polygon*,2048> list{};
+ unsigned runs=0,token=0,width=0,nextLine=0;uint32_t altHash=2166136261u,nativeHash=2166136261u;
+ bool pending=false;
+};
+HoverIdentitySurface& hoverIdentity(){static HoverIdentitySurface surface;return surface;}
+uint32_t hoverBytes(uint32_t h,const void* bytes,size_t n){const auto* p=static_cast<const uint8_t*>(bytes);for(size_t i=0;i<n;++i)h=(h^p[i])*16777619u;return h;}
+}
+extern "C" void rush_hover_identity_reset_qa(){if(encore_hover_probe::enabled()&&encore_hover_probe::exactOptIn("RUSH_SUPER_QA_HOVER_PRESENT_IDENTITY"))hoverIdentity().pending=false;}
+// Only called on the existing 2D world-copy path, never fetch an extra native line.
+extern "C" void rush_hover_identity_native_line_qa(const uint32_t* line,unsigned width,unsigned y){
+ if(!encore_hover_probe::enabled()||!encore_hover_probe::exactOptIn("RUSH_SUPER_QA_HOVER_PRESENT_IDENTITY"))return;
+ auto& s=hoverIdentity();if(!s.pending)return;
+ if(width!=s.width||y!=s.nextLine){s.pending=false;std::fprintf(stderr,"[HOVER_PRESENT_IDENTITY_INCOMPLETE] t=%u y=%u expected=%u width=%u\n",s.token,y,s.nextLine,width);return;}
+ s.nativeHash=hoverBytes(s.nativeHash,line,width*4u);++s.nextLine;
+ if(s.nextLine==192){s.pending=false;std::fprintf(stderr,"[HOVER_PRESENT_IDENTITY_NATIVE] t=%u width=%u native=%08x clone=%08x exact=%u\n",s.token,width,s.nativeHash,s.altHash,unsigned(s.nativeHash==s.altHash));}
+}
 void GPU3D::VCount215(GPU& gpu) noexcept
 {
     { margins::Timer timer{margins::renderer}; CurrentRenderer->RenderFrame(gpu); }
     border::render(gpu);
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+    if(encore_hover_mesh::offscreenEnabled()){
+      auto& hp=encore_hover_probe::probe;auto& f=encore_hover_mesh::offscreen();unsigned t=hp.presentToken;hp.presentToken=0;f.invalidateImage();f.pendingIdentity={};
+      if(t&&t<=hp.next&&!hp.bad&&!AbortFrame&&!RenderXPos&&RenderWidth==256&&RenderNumPolygons==hp.presentTotal&&RenderNumPolygons<=2048&&(encore_hover_mesh::playableEnabled()||f.runs<(encore_hover_mesh::exactHostEnv("RUSH_SUPER_QA_HOVER_HOST_STRESS")?720u:24u))){
+        const auto& st=hp.stats[t];
+        if(encore_hover_mesh::exactHostEnv("RUSH_SUPER_QA_HOVER_HOST_STRESS")&&(border::display.hoverPackets||!margins::samples.empty())){
+          const auto& margin=border::display;const bool sole=margin.hoverPackets&&margin.hoverOwner==t&&!margin.hoverMixed&&!margin.hoverOverflow&&!margins::replacementCenter;
+          std::fprintf(stderr,"[HOVER_MARGIN_OWNERSHIP] t=%u clock=%u packets=%u tag=%u mixed=%u overflow=%u samples=%zu solelyCurrent=%u fallback=1\n",t,st.clock,margin.hoverPackets,margin.hoverOwner,unsigned(margin.hoverMixed),unsigned(margin.hoverOverflow),margins::samples.size(),unsigned(sole));
+        }
+        encore_hover_mesh::NativeLatch l{};l.token=t;l.owner=st.owner;l.clock=st.clock;l.stage=uint16_t(st.stage);l.character=st.character;l.queued=st.queued;l.read=st.read;l.submitted=st.submitted;l.accepted=st.accepted;l.nativeRenderPolys=hp.presentPolys;l.nativeTaggedPolys=hp.presentPolys;l.rootCount=st.rootCount;l.closed=st.closed;l.valid=st.valid;l.mixed=st.mixed!=0;l.aborted=AbortFrame;l.captureAbsent=f.latchedCaptureAbsent&&rush_hover_capture_absent_qa();
+        encore_hover_mesh::GXRoot root{};encore_hover_mesh::CurrentProof live{};encore_hover_mesh::ProgramProof prog{};encore_hover_mesh::ProgramMetrics met{};
+        if(st.character<2&&f.load(st.character)&&f.collector.consume(l,f.flush,ZeroDotWLimit,st.vertices,f.cache[st.character],prog,live,root,encore_hover_mesh::calibrationEnabled())){
+          uint32_t before=2166136261u,after=2166136261u,hash=0;auto nativeHash=[&](){uint32_t h=2166136261u;for(unsigned i=0;i<RenderNumPolygons;++i){const auto* q=RenderPolygonRAM[i];h=hoverBytes(h,q,sizeof(*q));for(unsigned j=0;j<q->NumVertices;++j)h=hoverBytes(h,q->Vertices[j],sizeof(Vertex));}return h;};
+          before=nativeHash();
+          const bool mixed=hp.presentPolys!=hp.presentTotal;
+          bool identityReady=!mixed;
+          const Polygon* original=&PolygonRAM[hp.presentBank?2048:0];
+          if(mixed&&!IsRendererAccelerated()&&l.captureAbsent&&rush_hover_native_margins_untouched_qa()){
+            uint32_t identityHash=0;
+            identityReady=f.identitySurface.prepareIdentity(root,original,RenderPolygonRAM.data(),hp.presentTotal)&&f.identitySurface.render(gpu,t,st.clock,st.owner,identityHash);
+            if(identityReady)f.beginIdentity(t,st.clock,st.owner,st.stage);
+          }
+          const bool prepared=identityReady&&(mixed?f.surface.prepareMixed(prog,live,root,met,original,hp.presentTotal,hp.presentFirst,hp.presentPolys):f.surface.prepare(prog,live,root,met));
+          const bool rendered=prepared&&f.surface.render(gpu,t,st.clock,st.owner,hash);after=nativeHash();++f.runs;
+          if(mixed&&(!encore_hover_mesh::quietPlayable()||f.runs%120u==1u))std::fprintf(stderr,"[HOVER_MIXED_NATIVE_LIST] t=%u clock=%u first=%u body=%u other=%u total=%u identityReady=%u original_unchanged=%u\n",t,st.clock,hp.presentFirst,hp.presentPolys,hp.presentTotal-hp.presentPolys,hp.presentTotal,unsigned(identityReady),unsigned(before==after));
+          if(!encore_hover_mesh::quietPlayable()||f.runs%120u==1u)std::fprintf(stderr,"[HOVER_HOST_OFFSCREEN] t=%u char=%u pose=%u clock=%u prepared=%u rendered=%u original_unchanged=%u verts=%u polys=%u culled=%u digest=%08x\n",t,st.character,prog.pose,st.clock,unsigned(prepared),unsigned(rendered),unsigned(before==after),met.vertices,met.polygons,met.culled,hash);
+          if(rendered&&before==after){f.mark(t,st.clock,st.owner,st.stage,prog.pose,st.character,hash);f.readyMixed=hp.presentPolys!=hp.presentTotal;}
+          if(before!=after)hp.fail("host offscreen mutated native geometry");
+        }else if(f.rejects++<24)std::fprintf(stderr,"[HOVER_HOST_OFFSCREEN_REJECT] t=%u char=%u captureAbsent=%u\n",t,st.character,unsigned(l.captureAbsent));
+      }
+      return; // strictly offscreen QA; never route alternate pixels to native lines
+    }
+#endif
+    if(!encore_hover_probe::enabled()||!encore_hover_probe::exactOptIn("RUSH_SUPER_QA_HOVER_PRESENT_IDENTITY"))return;
+    auto& p=encore_hover_probe::probe;auto& s=hoverIdentity();const unsigned token=p.presentToken;
+    p.presentToken=0; // consume generation once; never reuse a stale host frame
+    if(s.pending){s.pending=false;std::fprintf(stderr,"[HOVER_PRESENT_IDENTITY_INCOMPLETE] t=%u ended at y=%u\n",s.token,s.nextLine);}
+    if(!token||p.bad||s.runs>=24||AbortFrame||RenderWidth<256||RenderWidth>448||RenderXPos||RenderNumPolygons!=p.presentPolys||RenderNumPolygons>2048){
+      static unsigned reports=0;
+      if(p.presentPolys && reports<24){++reports;std::fprintf(stderr,"[HOVER_PRESENT_GATE] t=%u expected=%u polys=%u width=%u xpos=%u abort=%u bad=%u runs=%u\n",token,p.presentPolys,RenderNumPolygons,RenderWidth,unsigned(RenderXPos),unsigned(AbortFrame),unsigned(p.bad),s.runs);}
+      return;
+    }
+    uint32_t before=2166136261u;unsigned vi=0;
+    for(unsigned i=0;i<RenderNumPolygons;++i){const Polygon* src=RenderPolygonRAM[i];if(!src||src->NumVertices>10||!src->NumVertices)return;
+      before=hoverBytes(before,src,sizeof(*src));s.polygons[i]=*src;s.list[i]=&s.polygons[i];
+      for(unsigned j=0;j<src->NumVertices;++j){if(!src->Vertices[j])return;before=hoverBytes(before,src->Vertices[j],sizeof(Vertex));s.vertices[vi]=*src->Vertices[j];s.polygons[i].Vertices[j]=&s.vertices[vi++];}for(unsigned j=src->NumVertices;j<10;++j)s.polygons[i].Vertices[j]=nullptr;}
+    if(!s.soft){s.soft.reset(new(std::nothrow) SoftRenderer());if(!s.soft)return;s.soft->Reset(gpu);} // Threaded defaults false; no guest queue or VRAM coherence calls
+    s.soft->SetRenderWidth(RenderWidth);s.soft->RenderTile(gpu,s.list.data(),RenderNumPolygons);
+    uint32_t after=2166136261u;for(unsigned i=0;i<RenderNumPolygons;++i){const auto* src=RenderPolygonRAM[i];after=hoverBytes(after,src,sizeof(*src));for(unsigned j=0;j<src->NumVertices;++j)after=hoverBytes(after,src->Vertices[j],sizeof(Vertex));}
+    if(after!=before){p.fail("identity clone mutated native polygon/vertex bytes");return;}
+    s.altHash=2166136261u;for(unsigned y=0;y<192;++y)s.altHash=hoverBytes(s.altHash,s.soft->GetLine(y),RenderWidth*4u);
+    ++s.runs;s.token=token;s.width=RenderWidth;s.nativeHash=2166136261u;s.nextLine=0;s.pending=true;
+    std::fprintf(stderr,"[HOVER_PRESENT_IDENTITY] t=%u polys=%u verts=%u width=%u hw=%u original_unchanged=1 clone=%08x\n",token,RenderNumPolygons,vi,RenderWidth,unsigned(IsRendererAccelerated()),s.altHash);
 }
 
 void GPU3D::SetRenderXPos(u16 xpos) noexcept
@@ -2874,6 +3080,7 @@ void GPU3D::WriteToGXFIFO(u32 val) noexcept
 {
     if (NumCommands == 0)
     {
+        if(encore_hover_probe::enabled()) encore_hover_probe::probe.packStart();
         NumCommands = 4;
         CurCommand = val;
         ParamCount = 0;
@@ -2891,6 +3098,7 @@ void GPU3D::WriteToGXFIFO(u32 val) noexcept
             CmdFIFOEntry entry;
             entry.Command = CurCommand & 0xFF;
             entry.Param = val;
+            if(encore_hover_probe::enabled()) encore_hover_probe::probe.write(entry.Command,entry.Param,encore_hover_probe::probe.packTag());
             CmdFIFOWrite(entry);
         }
 
@@ -3246,6 +3454,7 @@ void GPU3D::Write32(u32 addr, u32 val) noexcept
         CmdFIFOEntry entry;
         entry.Command = (addr & 0x1FC) >> 2;
         entry.Param = val;
+        if(encore_hover_probe::enabled()) encore_hover_probe::probe.write(entry.Command,entry.Param,encore_hover_probe::probe.active);
         CmdFIFOWrite(entry);
         return;
     }

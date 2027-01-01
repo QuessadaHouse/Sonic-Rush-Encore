@@ -23,6 +23,10 @@
     "https://github.com/PowerShell/PowerShell/releases/download/v7.4.13/PowerShell-7.4.13-win-x64.zip",
     "8fb52d2172d285b230c2857a90ba4dd28ecf6477ba4a91f91b6854a647b33b65"
   ],
+  "numpy": [
+    "https://files.pythonhosted.org/packages/cb/3b/d58c12eafcb298d4e6d0d40216866ab15f59e55d148a5658bb3132311fcf/numpy-2.2.6-cp313-cp313-win_amd64.whl",
+    "b0544343a702fa80c95ad5d3d608ea3599dd54d4632df855e4c8d24eb6ecfa1c"
+  ],
   "python": [
     "https://www.python.org/ftp/python/3.13.7/python-3.13.7-embed-amd64.zip",
     "f6cca216a359be84797cabb54149ce5e062afb16cc7567eb7fc51cacb2d86b65"

@@ -13,8 +13,11 @@
 #include "sha1.h"
 namespace rush_jp_voice {
 using Bytes=std::vector<uint8_t>;
-inline constexpr size_t pack_size=2364060;
-inline constexpr char pack_sha1[]="bfad727f94f105796ef3a279d1c92249fba77f7f";
+inline constexpr size_t legacy_pack_size=2364060;
+inline constexpr size_t pack_size=2399756;
+inline constexpr uint32_t legacy_count=424, title_count=425;
+inline constexpr char legacy_pack_sha1[]="bfad727f94f105796ef3a279d1c92249fba77f7f";
+inline constexpr char pack_sha1[]="1f558f7fb2220dde9bf5523bc53300eff9bd31ca";
 inline void require(bool b) {if(!b) throw std::runtime_error("Invalid voice overlay structure");}
 inline uint32_t u32(const Bytes& b,size_t i) {
     require(i<=b.size() && b.size()-i>=4);
@@ -29,13 +32,20 @@ inline Bytes part(const Bytes& b,size_t a,size_t z) {require(a<=z&&z<=b.size());
 inline void align(Bytes& b,size_t a){b.resize((b.size()+a-1)&~(a-1),0);}
 inline Bytes load(const char* path){
     std::ifstream f(path,std::ios::binary|std::ios::ate);
-    if(!f||f.tellg()!=std::streamoff(pack_size))return {};
-    Bytes b(pack_size);f.seekg(0);
+    if(!f)return {};
+    const auto length=f.tellg();
+    const bool legacy=length==std::streamoff(legacy_pack_size);
+    if(!legacy&&length!=std::streamoff(pack_size))return {};
+    Bytes b(legacy?legacy_pack_size:pack_size);f.seekg(0);
     if(!f.read(reinterpret_cast<char*>(b.data()),b.size()))return {};
-    if(gba::sha1(b.data(),b.size()).hex()!=pack_sha1)return {};
+    if(gba::sha1(b.data(),b.size()).hex()!=(legacy?legacy_pack_sha1:pack_sha1))return {};
+    if(!magic(b,0,"RJV1")||u32(b,4)!=(legacy?legacy_count:title_count))return {};
     return b;
 }
-inline bool available(const char* path="voice-jp.rjv"){return !load(path).empty();}
+inline uint32_t reference_count(const char* path="voice-jp.rjv"){
+    const auto b=load(path);return b.empty()?0:u32(b,4);
+}
+inline bool available(const char* path="voice-jp.rjv"){return reference_count(path)!=0;}
 using Samples=std::map<uint32_t,Bytes>;
 using Waves=std::map<uint32_t,Samples>;
 inline Bytes wave(const Bytes& w,const Samples& changes,size_t& used) {
@@ -81,15 +91,17 @@ inline Bytes sdat(const Bytes& s,const Waves& changes,size_t& used){
     put(out,8,uint32_t(out.size()));put(out,44,uint32_t(out.size()-fio));put(out,fio+4,uint32_t(out.size()-fio));
     return out;
 }
-inline bool apply(Bytes& rom,const std::string& identity,const char* path,std::string& error) {
+inline bool apply(Bytes& rom,const std::string& identity,const char* path,std::string& error,size_t* applied=nullptr) {
+    if(applied)*applied=0;
     try {
         require(identity=="bc617530bb9b6e4179f2e54d7816c38676812dde");
         Bytes pack=load(path);
         if(pack.empty()){error="No verified Japanese voice import";return false;}
-        require(magic(pack,0,"RJV1")&&u32(pack,4)==424);
+        const auto count=u32(pack,4);
+        require(magic(pack,0,"RJV1")&&(count==legacy_count||count==title_count));
         std::map<uint32_t,Waves> overlay;
         size_t pos=8;
-        for(unsigned i=0;i<424;++i){
+        for(unsigned i=0;i<count;++i){
             uint32_t id=u32(pack,pos), archive=u32(pack,pos+4), sample=u32(pack,pos+8), size=u32(pack,pos+12);pos+=16;
             require(id>=1965&&id<=1997&&size&&size<=pack.size()-pos);
             require(overlay[id][archive].emplace(sample,part(pack,pos,pos+size)).second);pos+=size;
@@ -123,7 +135,7 @@ inline bool apply(Bytes& rom,const std::string& identity,const char* path,std::s
             else {Bytes b=sdat(part(rom,f.start,f.end),it->second,used);region.insert(region.end(),b.begin(),b.end());}
             positions[f.id-1965]={a,region.size()+begin};
         }
-        require(used==424&&region.size()<=end-begin);
+        require(used==count&&region.size()<=end-begin);
         // All verification and allocation complete before touching the loaded ROM.
         std::copy(region.begin(),region.end(),rom.begin()+begin);
         std::fill(rom.begin()+begin+region.size(),rom.begin()+end,0);
@@ -131,6 +143,7 @@ inline bool apply(Bytes& rom,const std::string& identity,const char* path,std::s
             put(rom,fat+8*(1965+n),uint32_t(positions[n].first));
             put(rom,fat+8*(1965+n)+4,uint32_t(positions[n].second));
         }
+        if(applied)*applied=used;
         return true;
     } catch(const std::exception& e){error=e.what();return false;}
 }

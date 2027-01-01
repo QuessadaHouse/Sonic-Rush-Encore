@@ -33,6 +33,20 @@
 #include "sonic_jump_input.h"
 #include "sonic_pc_settings.h"
 
+#include "boss_native_trace.hpp"
+namespace { encore_boss_private::Session g_boss_native_trace; }
+extern "C" {
+unsigned rush_super_boss_trial_mode=[](){const char* s=std::getenv("RUSH_SUPER_BOSS_TRIAL");return unsigned(s&&s[0]=='1'&&!s[1]);}();
+unsigned rush_super_boss_trace_mode=[](){const char* s=std::getenv("RUSH_SUPER_BOSS_TRACE");return unsigned(rush_super_boss_trial_mode||(s&&s[0]=='1'&&!s[1]));}();
+void rush_super_boss_ring_trace(unsigned pc,const unsigned* regs){g_boss_native_trace.ring(pc,regs);}
+unsigned rush_super_boss_prepare_trial(unsigned enabled,unsigned gameplay,unsigned stage,unsigned actor,unsigned alreadyActive){
+    return rush_super_boss_trial_mode?g_boss_native_trace.prepareTrial(enabled,gameplay,stage,actor,alreadyActive):0u;
+}
+void rush_super_boss_publish_trial(unsigned enabled,unsigned active,unsigned paused,unsigned stage,unsigned actor){
+    if(rush_super_boss_trial_mode)g_boss_native_trace.publishTrial(enabled,active,paused,stage,actor);
+}
+}
+
 using armv4t::CPUState;
 using armv4t::Interpreter;
 using armv4t::Instr;
@@ -156,6 +170,52 @@ struct RtBus : armv4t::Bus {
 };
 RtBus g_bus;
 
+// Private Extra two-digit HUD QA only. Use the original native glyph table and
+// original coordinate writes/DrawFrame. R4 is saved/restored by both enclosing
+// ARM functions; marker lives in guest architectural state across slice yields.
+constexpr uint32_t kExtraLivesMarker=0x514c0000u;
+struct ExtraLifeGlyphs { uint32_t array=0; unsigned life=0,active=0; };
+static bool extra_life_range(uint32_t p,uint32_t n) {
+    return p>=0x02000000u && p<=0x02400000u-n && (p&3u)==0u;
+}
+static bool extra_life_glyphs(ExtraLifeGlyphs& v) {
+    // Exact USA Extra Zone battle overlay, no reverse engineering of arbitrary
+    // pointers. Verify selected character and all ten native digit animators.
+    if (g_bus.read16(0x022c457cu)!=0x0208u ||
+        g_bus.read32(0x022fda5cu)!=0xe0202094u ||
+        g_bus.read32(0x022fda60u)!=0xe1c010b4u ||
+        g_bus.read32(0x022fda64u)!=0xe3a010bcu ||
+        g_bus.read32(0x022fda68u)!=0xe1c010b6u ||
+        g_bus.read32(0x022fda6cu)!=0xebf4d4aeu ||
+        g_bus.read32(0x022fda70u)!=0xe28dd014u ||
+        g_bus.read32(0x022fda74u)!=0xe8bd4ff0u ||
+        g_bus.read32(0x02032d2cu)!=0xe92d4ff0u ||
+        g_bus.read32(0x020331d8u)!=0xe8bd4ff0u) return false;
+    uint32_t manager=g_bus.read32(0x0231f52cu);
+    if (!extra_life_range(manager,0x64u))return false;
+    uint32_t active=g_bus.read32(manager+0x3cu);
+    if (active>1u)return false;
+    const unsigned life=g_bus.read8(manager+0x60u+active);
+    if(life<10u||life>99u)return false;
+    uint32_t array=g_bus.read32(0x0231f324u);
+    if(!extra_life_range(array,10u*0x48u))return false;
+    const uint32_t resource=g_bus.read32(array+0x10u);
+    if(!extra_life_range(resource,0x20u))return false;
+    for (unsigned i=0;i<10;++i) {
+        const uint32_t glyph=array+i*0x48u;
+        if(g_bus.read32(glyph+0x10u)!=resource ||
+           g_bus.read32(glyph+0x24u)!=4u+24u*i)return false;
+    }
+    v={array,life,active};return true;
+}
+static bool extra_life_option=false;
+static bool extra_life_qa_enabled() {
+    static const bool enabled=[] {
+        const char* s=std::getenv("RUSH_QOL_LIVES_QA");
+        return s&&s[0]=='1'&&s[1]=='\0';
+    }(); return enabled||extra_life_option;
+}
+
 uint32_t arm9_internal_cost(const Instr& in) {
     uint32_t n = 0;
     if (in.op2.kind == armv4t::Op2::Kind::Shifted &&
@@ -237,6 +297,8 @@ void sync_out(const CPUState& c) {
 }
 
 }  // namespace
+
+void tier3_set_extra_two_digit_lives(bool enabled) { extra_life_option=enabled; }
 
 void tier3_run(uint32_t /*entry*/) {
     const uint32_t cpu_index = g_nds_active == NDS_ARM7 ? 1u : 0u;
@@ -476,20 +538,111 @@ void tier3_run(uint32_t /*entry*/) {
             for (const uint32_t addr : {0x02334dccu, 0x0206a5ecu, 0x02339dd4u,
                                        0x02343decu, 0x02068e68u, 0x0206bad0u,
                                        0x02032924u, 0x0206c420u, 0x02323004u,
-                                       0x023084d8u, 0x0231a880u})
+                                       0x023084d8u, 0x0231a880u, 0x022fda5cu})
                 pages[(addr >> 12) & 1023u] = true;
             return pages;
         }();
+        // Boss trace switch was unreachable: its PCs are not on the older
+        // ordinary/Extra hook pages. Derive the separate diagnostic page mask
+        // from the exact opcode table so new accepted sites cannot be omitted.
+        static constexpr auto boss_hook_pages = [] {
+            std::array<bool, 1024> pages{};
+            pages[(0x0235c168u >> 12) & 1023u] = true;
+            for (const auto& site : encore_boss_private::hits) {
+                pages[(site.entry >> 12) & 1023u] = true;
+                pages[(site.sub >> 12) & 1023u] = true;
+                pages[(site.post >> 12) & 1023u] = true;
+                if (site.threshold) pages[(site.threshold >> 12) & 1023u] = true;
+            }
+            return pages;
+        }();
+        static_assert(boss_hook_pages[(0x022c6be8u >> 12) & 1023u]);
+        const auto hook_page = (fetch_addr >> 12) & 1023u;
         const bool sonic_arm = !thumb && g_nds_active == NDS_ARM9 &&
             (fetch_addr >> 22) == (0x02000000u >> 22) &&
-            hook_pages[(fetch_addr >> 12) & 1023u];
+            (hook_pages[hook_page] || (rush_super_boss_trace_mode && boss_hook_pages[hook_page]));
+        uint32_t extraLifeMarker=0;
         Instr in;
         if (thumb) {
             in = armv4t::ThumbDecoder::decode(g_bus.read16(fetch_addr), fetch_addr);
         } else {
             uint32_t opcode = g_bus.read32(fetch_addr);
             if (sonic_arm) {
+                if(rush_super_boss_trace_mode){
+                    switch(fetch_addr){
+                    case 0x0235c168u:
+                    case 0x022c6bc0u:
+                    case 0x022c6be8u:
+                    case 0x022c6bf0u:
+                    case 0x022c6cfcu:
+                    case 0x022cd880u:
+                    case 0x022cd8b8u:
+                    case 0x022cd8c0u:
+                    case 0x022cdad4u:
+                    case 0x022cdbb0u:
+                    case 0x022cdbe8u:
+                    case 0x022cdbf0u:
+                    case 0x022cdd58u:
+                    case 0x022d8db0u:
+                    case 0x022d8e24u:
+                    case 0x022d8e2cu:
+                    case 0x022d8f58u:
+                    case 0x022ded44u:
+                    case 0x022ded90u:
+                    case 0x022ded98u:
+                    case 0x022dedd8u:
+                    case 0x022e0c94u:
+                    case 0x022e0cb8u:
+                    case 0x022e0cc4u:
+                    case 0x022e0d98u:
+                    case 0x022e0e7cu:
+                    case 0x022e0ea0u:
+                    case 0x022e0eacu:
+                    case 0x022e0f94u:
+                    case 0x022eb5fcu:
+                    case 0x022eb7d4u:
+                    case 0x022eb7dcu:
+                    case 0x022eb7e8u:
+                    case 0x022f50b0u:
+                    case 0x022f50ecu:
+                    case 0x022f50f4u:
+                    case 0x022f51a0u:
+                    case 0x022f51b0u:
+                        opcode=g_boss_native_trace.tier(fetch_addr,opcode,ic.R);break;
+                    default:break;
+                    }
+                }
                 switch (fetch_addr) {
+                case 0x022fda5cu: {
+                    ExtraLifeGlyphs plan;
+                    // Native clamp has already made R4=9. The first digit uses
+                    // existing MLA R0=R4*0x48+R2, not custom drawing.
+                    if(opcode==0xe0202094u && extra_life_qa_enabled() && ic.R[4]==9u &&
+                       ic.R[0]==0x48u && ic.R[1]==0x26u &&
+                       !nds_has_bank(0x022fda70u,0) && extra_life_glyphs(plan) && ic.R[2]==plan.array) {
+                        extraLifeMarker=kExtraLivesMarker|(plan.active<<8u)|plan.life;
+                        ic.R[4]=plan.life/10u;
+                    }
+                    break;
+                }
+                case 0x022fda70u: {
+                    if(opcode!=0xe28dd014u || (ic.R[4]&0xffff0000u)!=kExtraLivesMarker)break;
+                    // Native first DrawFrame has completed, and preserved the
+                    // marker in its saved R4. Restart the original two STRH and
+                    // BL instructions, not the stack-adjustment epilogue.
+                    const uint32_t saved=ic.R[4]; ic.R[4]=9u;
+                    ExtraLifeGlyphs plan;
+                    if(extra_life_glyphs(plan) &&
+                       saved==(kExtraLivesMarker|(plan.active<<8u)|plan.life) &&
+                       !nds_has_bank(0x022fda60u,0)) {
+                        ic.R[0]=plan.array+(plan.life%10u)*0x48u;
+                        ic.R[1]=0x30u;
+                        opcode=0xeafffffau; // B 022FDA60, original positioning/DrawFrame.
+                    } else {
+                        std::fprintf(stderr,"[qol-extra-lives] second native draw gate failed; fallback epilogue\n");
+                    }
+                    break;
+                }
                 case 0x02334dccu:
                     if (opcode == 0xe3500000u)
                         ic.R[0] = nds_sonic_piston_scan_flags(ic.R[0], ic.R[6]);
@@ -563,6 +716,11 @@ void tier3_run(uint32_t /*entry*/) {
         g_bus.begin_instruction();
         uint32_t cyc = 1;
         Interpreter::Result r = Interpreter::step(ic, g_bus, in, &cyc);
+        if(extraLifeMarker && in.raw==0xe0202094u && fetch_addr==0x022fda5cu) {
+            // R4 is dead until the enclosing function restores it; original
+            // DrawFrame pushes/pops R4 on every native return path.
+            ic.R[4]=extraLifeMarker;
+        }
         if (map_bound_extension) ic.R[1] -= map_bound_extension;
         ++logged_instructions;
         if (sonic_arm) {

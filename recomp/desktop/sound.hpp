@@ -5,6 +5,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <wrl/client.h>
+#include "bench.hpp"
 
 namespace desktop {
 class Audio {
@@ -169,6 +170,10 @@ public:
         lastSubmit=now;
         if(running) { ++observations; queued+=padding+frames; }
         return true;
+    }
+    bench::AudioCounters counters() {
+        std::lock_guard<std::mutex> guard(lock);
+        return {observations,empty,dropped,extended,repaired,observations?double(queued)*1000/rate/observations:0.};
     }
     void report(const char* phase) {
         std::lock_guard<std::mutex> guard(lock);

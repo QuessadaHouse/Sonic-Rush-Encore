@@ -1,4 +1,4 @@
-﻿// bus.cpp â€” DS memory bus (first bring-up slice: ARM9-centric).
+// bus.cpp â€” DS memory bus (first bring-up slice: ARM9-centric).
 //
 // Implements bus_read/write_{u8,u16,u32} (the C ABI the recompiled banks
 // call) over the DS memory map. Per-CPU views branch on g_nds_active.
@@ -31,6 +31,8 @@
 #include "emu_profile.h"
 
 namespace {
+static std::array<uint8_t,65536> g_super_shadow_qa{}; static bool g_super_shadow_enabled=false;
+static std::array<uint8_t,65536> g_super_hover_shadow{}; static bool g_super_hover_enabled=false;
 
 #if defined(NDS_PROFILE_MEM_TIMING)
 enum class MemTimingRegion : uint8_t {
@@ -333,8 +335,14 @@ void watch_push(uint8_t write, uint8_t width, uint32_t addr, uint32_t value) {
 }
 
 inline void ring_push(uint8_t write, uint8_t width, uint32_t addr, uint32_t value) {
+    ++g_ring_seq;
+    if (!g_runtime_deep_trace) {
+        // No reader without the query surface: do not stream it through L2.
+        watch_push(write, width, addr, value);
+        return;
+    }
     BusEvent& e = g_ring[g_ring_w];
-    e.seq = ++g_ring_seq;
+    e.seq = g_ring_seq;
     e.cpu = static_cast<uint8_t>(g_nds_active);
     e.write = write;
     e.width = width;
@@ -348,6 +356,8 @@ inline void ring_push(uint8_t write, uint8_t width, uint32_t addr, uint32_t valu
 // nullptr for unmapped / I-O addresses (handled separately). `len` is the
 // access width for bounds checks.
 uint8_t* resolve(uint32_t addr, uint32_t len) {
+    if(g_super_shadow_enabled && g_nds_active==NDS_ARM9 && addr>=0x0e000000u && addr-0x0e000000u<g_super_shadow_qa.size() && len<=g_super_shadow_qa.size()-(addr-0x0e000000u)) return g_super_shadow_qa.data()+(addr-0x0e000000u);
+    if(g_super_hover_enabled && g_nds_active==NDS_ARM9 && addr>=0x0e010000u && addr-0x0e010000u<g_super_hover_shadow.size() && len<=g_super_hover_shadow.size()-(addr-0x0e010000u)) return g_super_hover_shadow.data()+(addr-0x0e010000u);
     const bool arm9 = (g_nds_active == NDS_ARM9);
 
     if (arm9) {
@@ -450,6 +460,56 @@ void unmapped(uint32_t addr, bool write, uint32_t width, uint32_t value) {
 
 }  // namespace
 
+bool rush_super_shadow_qa(const uint8_t* model, size_t n, const uint8_t* rec, size_t r) {
+    if((!std::getenv("RUSH_SUPER_STAGE_LOAD")&&!std::getenv("RUSH_SUPER_QA_GENERAL"))||!std::getenv("RUSH_SUPER_POC")||(n!=29920&&n!=34840)||r!=2048)return false;
+    // Visual::begin guarantees no previous inner draw clone is pending.
+    g_super_hover_enabled=false;
+    g_super_shadow_qa.fill(0);
+    memcpy(g_super_shadow_qa.data(),model,n);
+    const size_t recordOffset=n==34840?0xa000u:0x8000u;
+    if(n>recordOffset || recordOffset+r>g_super_shadow_qa.size())return false;
+    memcpy(g_super_shadow_qa.data()+recordOffset,rec,r);
+    g_super_shadow_enabled=true;
+    return true;
+}
+// Optional second shadow contains only immutable ROM-derived hover model and
+// JNT animation resource plus one draw-local joint-object clone, never a guest
+// heap allocation. The existing native draw clone and reveal token remain
+// in the primary shadow and follow its proven entry/exit ownership.
+bool rush_super_hover_shadow_qa(const uint8_t* md,size_t n,const uint8_t* ja,size_t j){
+    if(!std::getenv("RUSH_SUPER_QA_HOVER")||!std::getenv("RUSH_SUPER_POC")||!g_super_shadow_enabled||
+       !md||!ja||(n!=29968&&n!=34912)||j!=19096)return false;
+    g_super_hover_shadow.fill(0);
+    memcpy(g_super_hover_shadow.data(),md,n);memcpy(g_super_hover_shadow.data()+0x9000,ja,j);
+    g_super_hover_enabled=true;return true;
+}
+bool rush_super_hover_joint_shadow_qa(const uint8_t* joint,size_t n){
+    if(!g_super_hover_enabled||!joint||n!=0x64)return false;
+    memcpy(g_super_hover_shadow.data()+0xe000,joint,n);return true;
+}
+// Publish one verified native RenderObj clone and its exact copied material
+// records. No native heap pointer is replaced; the guest draws from this
+// read-only-to-host-frame shadow until the matching draw exit hook.
+bool rush_super_stage_draw_shadow_qa(const uint8_t* clone,size_t n,const uint8_t* rec,size_t m,uint32_t recordAddress){
+    if(!g_super_shadow_enabled||n!=0x54||!clone||!rec||
+       !((recordAddress==0x0e008000u&&m==7*56u)||(recordAddress==0x0e00a000u&&m==10*56u)))return false;
+    memcpy(g_super_shadow_qa.data()+0xf000,clone,n);
+    memcpy(g_super_shadow_qa.data()+(recordAddress-0x0e000000u),rec,m);
+    return true;
+}
+bool rush_super_result_shadow_qa(const uint8_t* model, size_t n, const uint8_t* pose, size_t p) {
+    // No native resource or guest heap changes: private QA shadow only.
+    if(!std::getenv("RUSH_SUPER_POC")||!std::getenv("RUSH_SUPER_RESULT_VISUAL")||
+       (!std::getenv("RUSH_SUPER_RESULT_LOAD")&&!std::getenv("RUSH_SUPER_STAGE_LOAD")&&!std::getenv("RUSH_SUPER_QA_GENERAL"))||
+       (n!=29920&&n!=34840)||p!=9700)return false;
+    g_super_shadow_qa.fill(0);
+    memcpy(g_super_shadow_qa.data(),model,n);
+    constexpr size_t poseOffset=0xa000;
+    if(n>poseOffset||poseOffset+p>g_super_shadow_qa.size())return false;
+    memcpy(g_super_shadow_qa.data()+poseOffset,pose,p);
+    g_super_shadow_enabled=true;
+    return true;
+}
 // Per-CPU last code-fetch PC, for the sequential/non-sequential distinction in
 // runtime_code_cycles (a sequential fetch is far cheaper than a branch/refill).
 uint32_t g_last_code_pc[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
@@ -1109,6 +1169,7 @@ bool g_arm9_region_code_timing_valid = false;
 // g_cp15_timing_generation (which is never 0).
 extern "C" {
 uint32_t g_arm9_code_pub_gen = 0u;
+uint32_t g_arm9_latch_page = 0xFFFFFFFFu;
 uint32_t g_arm9_code_class_shift = 0u;
 uint32_t g_arm9_itcm_code_limit = 0u;
 }
@@ -1128,13 +1189,23 @@ static void arm9_code_fast_publish() {
     g_arm9_code_pub_gen = g_cp15_timing_generation;
 }
 
-extern "C" void arm9_code_fast_invalidate(void) { g_arm9_code_pub_gen = 0u; }
+// A CP15 change moves the timing map: branches must latch again, and the
+// banks' fast bodies must wait until the class has been republished.
+extern "C" void arm9_code_timing_changed(void) {
+    g_arm9_latch_page = 0xFFFFFFFFu;
+    runtime_clear_fast_limit();
+}
+
+extern "C" void arm9_code_fast_invalidate(void) {
+    g_arm9_code_pub_gen = 0u;
+    arm9_code_timing_changed();
+}
 
 static void reset_arm9_code_timing() {
     g_arm9_code_timing = {};
     g_arm9_region_code_timing = Arm9CodeTiming::Other;
     g_arm9_region_code_timing_valid = false;
-    g_arm9_code_pub_gen = 0u;
+    arm9_code_fast_invalidate();
 }
 
 Arm9CodeTiming arm9_code_timing(uint32_t addr) {
@@ -1177,6 +1248,7 @@ Arm9CodeTiming arm9_latch_code_timing(uint32_t addr) {
     // inline code-fetch class costs three stores per control transfer and
     // keeps the emitted fast path live across CP15 writes.
     arm9_code_fast_publish();
+    g_arm9_latch_page = addr & ~0xFFFu;
     if (g_cp15.itcm_enable && addr < g_cp15.itcm_size)
         return Arm9CodeTiming::Itcm;
     return g_arm9_region_code_timing;
@@ -1563,3 +1635,161 @@ extern "C" uint32_t arm7_cycle_combine(uint32_t flat_cycles, uint32_t numD,
     }
     return numC + numD + (is_load ? 1u : 0u);
 }
+
+// -- Timed accesses for the optimized banks (bank_fast.h) ------------------
+// Same region order, bytes, cycles and write provenance as runtime_mem_cycles()
+// followed by bus_read_*/bus_write_*, with one address decode. Anything but
+// DTCM, main RAM and ARM7 WRAM takes exactly that pair.
+#include "bank_fast.h"
+#include "coverage_manifest.h"
+extern "C" uint32_t g_nds_guard_armed;
+namespace {
+struct FastSpan { const NdsBusFastWin* win; uint32_t off, first, next; };
+
+template <int Cpu>
+inline __attribute__((always_inline)) bool fast_span(uint32_t ea, uint32_t bytes, uint32_t width, FastSpan& s) {
+    if constexpr (Cpu == 9) {
+        if (ea < g_memt_itcm_limit || ea < g_busf_itcm_limit) return false;
+        const uint32_t d = ea - g_memt_dtcm_base;
+        if (d < g_memt_dtcm_size) {
+            if (g_busf_dtcm_base != g_memt_dtcm_base || uint64_t{d} + bytes > g_busf_dtcm_limit ||
+                ((d ^ (d + bytes - 1u)) >> 12u)) return false;
+            s = {&g_busf_dtcm, d, 1u, 1u};
+            return g_busf_dtcm.data != nullptr;
+        }
+        const uint32_t end = ea + bytes - 1u;
+        if (ea - 0x02000000u >= 0x01000000u || (ea ^ end) >> 12u) return false;
+        if (end - g_memt_dtcm_base < g_memt_dtcm_size) return false;
+        const uint32_t page = ea >> 12u;
+        const bool cached = (g_cp15_dcache_page[page >> 3u] >> (page & 7u)) & 1u;
+        s = {&g_busf_main, ea & g_busf_main.mask, cached ? 3u : width >= 4u ? 18u : 16u, cached ? 1u : 4u};
+        return g_busf_main.data != nullptr;
+    } else {
+        g_last_data_addr[1] = ea;
+        const uint32_t end = ea + bytes - 1u;
+        if ((ea ^ end) >> 12u) return false;
+        if (ea - 0x02000000u < 0x01000000u) {
+            s = {&g_busf_main, ea & g_busf_main.mask, width >= 4u ? 9u : 8u, 2u};
+        } else if (ea - 0x03000000u < 0x01000000u) {
+            const NdsBusFastWin& w = ea < 0x03800000u ? g_busf_wram_lo[1] : g_busf_wram_hi[1];
+            s = {&w, ea & w.mask, 1u, 1u};
+        } else return false;
+        return s.win->data != nullptr;
+    }
+}
+
+template <int Cpu, class T>
+inline __attribute__((always_inline)) uint64_t fast_read(uint32_t ea, uint32_t pc) {
+    FastSpan s;
+    if (fast_span<Cpu>(ea & ~uint32_t(sizeof(T) - 1u), sizeof(T), sizeof(T), s)) {
+        if constexpr (Cpu == 7) g_last_data_addr[1] = ea;
+        T v;
+        std::memcpy(&v, s.win->data + s.off, sizeof v);
+        return uint64_t{s.first} << 32u | v;
+    }
+    g_cpu.R[15] = pc;
+    const uint64_t cost = runtime_mem_cycles(ea, sizeof(T), 0u);
+    const uint32_t at = ea & ~uint32_t(sizeof(T) - 1u);
+    const T v = sizeof(T) == 4u ? T(bus_read_u32(at)) : sizeof(T) == 2u ? T(bus_read_u16(at)) : T(bus_read_u8(at));
+    return cost << 32u | v;
+}
+
+inline __attribute__((always_inline)) void fast_note(const FastSpan& s, uint32_t words) {
+    uint32_t& generation = s.win->gen[s.off >> 12u];
+    // One bump per write, as before; zero stays reserved.
+    for (uint32_t i = 0u; i < words; ++i) if (++generation == 0u) generation = 1u;
+    if (g_nds_guard_armed) runtime_note_code_write();
+    else ++g_coverage_write_epoch;
+}
+
+inline bool live_write_window(uint32_t ea, uint32_t bytes) {
+    return ea + bytes > 0x027E0000u && ea < 0x027E0040u;
+}
+
+template <int Cpu, class T>
+inline __attribute__((always_inline)) uint32_t fast_write(uint32_t ea, uint32_t value, uint32_t pc) {
+    FastSpan s;
+    const uint32_t at = ea & ~uint32_t(sizeof(T) - 1u);
+    if (fast_span<Cpu>(at, sizeof(T), sizeof(T), s) && !live_write_window(at, sizeof(T))) {
+        if constexpr (Cpu == 7) g_last_data_addr[1] = ea;
+        const T v = T(value), ones = T(0x01010101u);
+        std::memcpy(s.win->data + s.off, &v, sizeof v);
+        std::memcpy(s.win->written + s.off, &ones, sizeof ones);
+        fast_note(s, 1u);
+        return s.first;
+    }
+    g_cpu.R[15] = pc;
+    const uint32_t cost = runtime_mem_cycles(ea, sizeof(T), 0u);
+    if (sizeof(T) == 4u) bus_write_u32(at, value);
+    else if (sizeof(T) == 2u) bus_write_u16(at, uint16_t(value));
+    else bus_write_u8(at, uint8_t(value));
+    return cost;
+}
+
+template <int Cpu>
+uint32_t fast_ldm(uint32_t ea, uint32_t count, uint32_t* out, uint32_t pc) {
+    FastSpan s;
+    const uint32_t at = ea & ~3u;
+    if (fast_span<Cpu>(at, count * 4u, 4u, s)) {
+        if constexpr (Cpu == 7) g_last_data_addr[1] = at + (count - 1u) * 4u;
+        const uint8_t* from = s.win->data + s.off;
+        for (uint32_t i = 0u; i < count; ++i) std::memcpy(out + i, from + i * 4u, 4u);
+        return s.first + (count - 1u) * s.next;
+    }
+    g_cpu.R[15] = pc;
+    uint32_t cost = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        cost += runtime_mem_cycles(at + i * 4u, 4u, i != 0u);
+        out[i] = bus_read_u32(at + i * 4u);
+    }
+    return cost;
+}
+
+template <int Cpu>
+uint32_t fast_stm(uint32_t ea, uint32_t count, const uint32_t* in, uint32_t pc) {
+    FastSpan s;
+    const uint32_t at = ea & ~3u;
+    if (fast_span<Cpu>(at, count * 4u, 4u, s) && !live_write_window(at, count * 4u)) {
+        if constexpr (Cpu == 7) g_last_data_addr[1] = at + (count - 1u) * 4u;
+        const uint32_t ones = 0x01010101u;
+        for (uint32_t i = 0u; i < count; ++i) {
+            std::memcpy(s.win->data + s.off + i * 4u, in + i, 4u);
+            std::memcpy(s.win->written + s.off + i * 4u, &ones, 4u);
+        }
+        fast_note(s, count);
+        return s.first + (count - 1u) * s.next;
+    }
+    g_cpu.R[15] = pc;
+    uint32_t cost = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        cost += runtime_mem_cycles(at + i * 4u, 4u, i != 0u);
+        bus_write_u32(at + i * 4u, in[i]);
+    }
+    return cost;
+}
+}  // namespace
+
+#define NDS_FAST_BUS_BODY(cpu) \
+    extern "C" uint64_t nds##cpu##_fr32(uint32_t ea, uint32_t pc) { return fast_read<cpu, uint32_t>(ea, pc); } \
+    extern "C" uint64_t nds##cpu##_fr16(uint32_t ea, uint32_t pc) { return fast_read<cpu, uint16_t>(ea, pc); } \
+    extern "C" uint64_t nds##cpu##_fr8(uint32_t ea, uint32_t pc) { return fast_read<cpu, uint8_t>(ea, pc); } \
+    extern "C" uint64_t nds##cpu##_fr16s(uint32_t ea, uint32_t pc) { \
+        /* LDRSH from an odd address sign-extends that byte, at halfword cost. */ \
+        FastSpan s; \
+        if (fast_span<cpu>(ea & ~1u, 2u, 2u, s)) { \
+            if constexpr (cpu == 7) g_last_data_addr[1] = ea; \
+            const uint8_t* p = s.win->data + s.off; \
+            int16_t v; std::memcpy(&v, p, 2u); \
+            return uint64_t{s.first} << 32u | uint32_t(int32_t((ea & 1u) ? int8_t(p[1]) : v)); \
+        } \
+        g_cpu.R[15] = pc; \
+        const uint64_t cost = runtime_mem_cycles(ea, 2u, 0u); \
+        return cost << 32u | uint32_t((ea & 1u) ? int32_t(int8_t(bus_read_u8(ea))) : int32_t(int16_t(bus_read_u16(ea)))); \
+    } \
+    extern "C" uint32_t nds##cpu##_fw32(uint32_t ea, uint32_t v, uint32_t pc) { return fast_write<cpu, uint32_t>(ea, v, pc); } \
+    extern "C" uint32_t nds##cpu##_fw16(uint32_t ea, uint32_t v, uint32_t pc) { return fast_write<cpu, uint16_t>(ea, v, pc); } \
+    extern "C" uint32_t nds##cpu##_fw8(uint32_t ea, uint32_t v, uint32_t pc) { return fast_write<cpu, uint8_t>(ea, v, pc); } \
+    extern "C" uint32_t nds##cpu##_fldm(uint32_t ea, uint32_t n, uint32_t* out, uint32_t pc) { return fast_ldm<cpu>(ea, n, out, pc); } \
+    extern "C" uint32_t nds##cpu##_fstm(uint32_t ea, uint32_t n, const uint32_t* in, uint32_t pc) { return fast_stm<cpu>(ea, n, in, pc); }
+NDS_FAST_BUS_BODY(9)
+NDS_FAST_BUS_BODY(7)

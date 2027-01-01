@@ -16,10 +16,11 @@ class Display {
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11Buffer> params;
-    ComPtr<ID3D11Texture2D> texture;
-    ComPtr<ID3D11ShaderResourceView> view;
+    // One slot for native pictures and one for enlarged ones: scenes can
+    // alternate between them without recreating textures.
+    struct Image { ComPtr<ID3D11Texture2D> texture; ComPtr<ID3D11ShaderResourceView> view; int cols=0,rows=0; } images[2];
     bool sync=false;
-    int width=0,height=0,tx=0,ty=0;
+    int width=0,height=0;
 
     bool resize(int w,int h) {
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
@@ -81,7 +82,9 @@ public:
                SUCCEEDED(device->CreateBuffer(&d,nullptr,&params));
     }
 
-    bool draw(const uint32_t* pixels,int cols,int rows,int w,int h,bool menu,int mode,bool probe,int introFrame=0) {
+    bool draw(const uint32_t* pixels,int cols,int rows,int w,int h,bool menu,int mode,bool probe,int introFrame=0,int density=1) {
+        auto& [texture,view,tx,ty]=images[density>1];
+        cols*=density; rows*=density;
         if((w!=width || h!=height) && !resize(w,h)) return false;
         if(cols!=tx || rows!=ty) {
             D3D11_TEXTURE2D_DESC d{};
@@ -99,7 +102,7 @@ public:
         if(FAILED(ctx->Map(texture.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&data))) return false;
         for(int y=0;y<rows;y++) memcpy((char*)data.pData+y*data.RowPitch,pixels+y*cols,cols*4);
         ctx->Unmap(texture.Get(),0);
-        Layout layout(cols,rows,w,h,menu);
+        Layout layout(cols/density,rows/density,w,h,menu);
         D3D11_VIEWPORT vp{float(layout.x()),float(layout.y()),float(layout.cw),float(layout.ch),0,1};
         ctx->RSSetViewports(1,&vp);
         ctx->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
@@ -111,7 +114,7 @@ public:
         ctx->PSSetShaderResources(0,1,view.GetAddressOf());
         ctx->PSSetConstantBuffers(0,1,params.GetAddressOf());
         auto render=[&](int m) {
-            auto values=layout.uniforms(m);
+            auto values=layout.uniforms(m,density);
             ctx->UpdateSubresource(params.Get(),0,nullptr,values.data(),0,0);
             ctx->Draw(3,0);
         };

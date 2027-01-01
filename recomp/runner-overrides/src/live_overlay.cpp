@@ -2766,6 +2766,7 @@ extern "C" uint32_t g_runtime_live_transfer_trace = 0u;
 void live_overlay_set_transfer_trace(bool enabled) {
     g_live.transfer_trace = enabled;
     g_runtime_live_transfer_trace = enabled ? 1u : 0u;
+    runtime_clear_fast_limit();
     g_live.transfer_diag_seen = 0u;
     g_live.transfer_diag_samples = 0u;
 }

@@ -5,7 +5,7 @@ from zipfile import ZipFile
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'recomp/windows'))
 from builder import download, bank_digest
 ROM_SHA="9fb3c797f08fd69d7f52f1266d2f0ab6c37727a3b4e808910d5d5a9599b26986"
-BANK_SHA="914e52a8de3dd4bf964ac48e43bf4ee8ca49e84865797a74faa9380d62674b8c"
+BANK_SHA="13a6b6c4764a9eaf1a090ff269954c71bf1bcb738bbe2de50438f5ba8f0c35ff"
 def sha(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def main():

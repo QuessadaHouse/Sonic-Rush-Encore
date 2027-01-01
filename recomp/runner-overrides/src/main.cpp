@@ -61,6 +61,8 @@
 #include "rush_ptbr_overlay.hpp"
 #ifdef _WIN32
 #include "rush_jp_voice.hpp"
+#include "rush_super_sfx_qa.hpp"
+#include "rush_mod_skin.hpp"
 #endif
 #include "rush_menu_overlay.hpp"
 #include "rush_controller_qte.hpp"
@@ -1779,6 +1781,18 @@ int nds_runner_main(int argc, char** argv) {
             }
         }
     }
+    // Optional "English (Japanese Script)": Windii Gaylord's translation of
+    // the Japanese script. Only dialogue and caption images change. If a file is
+    // missing or fails validation the official English one stays in place.
+    if (const char* script = std::getenv("RUSH_JP_SCRIPT"); script && *script) {
+        std::string overlay_error;
+        if (rush_ptbr::apply(rom, rom_sha1, "talk_m_eng.jpscript.bb", overlay_error))
+            std::fprintf(stderr, "[jp-script] verified local dialogue applied\n");
+        else std::fprintf(stderr, "[jp-script] official English dialogue kept: %s\n", overlay_error.c_str());
+        if (rush_ptbr::apply_menus(rom, rom_sha1, "captions.jpscript.rum", overlay_error))
+            std::fprintf(stderr, "[jp-script] verified local captions applied\n");
+        else std::fprintf(stderr, "[jp-script] official English captions kept: %s\n", overlay_error.c_str());
+    }
     // Optional controller-instruction overlays for the six native languages.
     // PT-BR already supplies its own complete menu pack, never apply both.
     const char* ptbr_archive = std::getenv("RUSH_PTBR_ARCHIVE");
@@ -1798,13 +1812,24 @@ int nds_runner_main(int argc, char** argv) {
         }
     }
 #ifdef _WIN32
+    _putenv_s("RUSH_SUPER_SFX_READY","0");
+    if(sonic_profile&&std::getenv("RUSH_SUPER_QA_SFX")&&std::getenv("RUSH_SUPER_POC")){
+        std::string error;
+        if(rush_super_sfx_qa::apply(rom,rom_sha1,error)){
+            _putenv_s("RUSH_SUPER_SFX_READY","1");
+            fprintf(stderr,"[SUPER_SFX] verified Extra effects restored in the two dummy stage archives\n");
+        }else fprintf(stderr,"[SUPER_SFX] native sound fallback: %s\n",error.c_str());
+    }
     _putenv_s("RUSH_VOICE_JP_ACTIVE","0");
     if (const char* requested_voice=std::getenv("RUSH_VOICE_JP")) {
         if (sonic_profile && std::string(requested_voice)=="1") {
             std::string error;
-            if(rush_jp_voice::apply(rom,rom_sha1,"voice-jp.rjv",error)){
+            size_t references=0;
+            if(rush_jp_voice::apply(rom,rom_sha1,"voice-jp.rjv",error,&references)){
                 _putenv_s("RUSH_VOICE_JP_ACTIVE","1");
-                std::fprintf(stderr,"[voice] 424 verified Japanese voice references applied\n");
+                std::fprintf(stderr,"[voice] %zu verified Japanese voice references applied\n",references);
+                if(references==rush_jp_voice::legacy_count)
+                    std::fprintf(stderr,"[voice] legacy pack retained; reimport your Japanese ROM to include the regional title cue\n");
             } else std::fprintf(stderr,"[voice] English fallback: %s\n",error.c_str());
         }
     }
@@ -1819,6 +1844,23 @@ int nds_runner_main(int argc, char** argv) {
             else std::fprintf(stderr,"[controls] SSD identity mismatch; using original QTE timing\n");
         }
     }
+    // Keep the original ROM identity for title registration and battery saves.
+    // Only externally persisted runtime savestates get a skin-specific identity.
+    std::string activeSkinStateId;
+#ifdef _WIN32
+    // Palette-only skins operate on this verified RAM cartridge after all
+    // existing language/voice/QTE overlays; the disk ROM/save are untouched.
+    if(sonic_profile){
+        unsigned colors=0;std::string modError;
+        if(!rush_mod_skin::load_apply(rom,rom_sha1,colors,modError))
+            std::fprintf(stderr,"[mods] stock color fallback: %s\n",modError.c_str());
+        else if(colors){
+            const size_t end=rush_mod_skin::read32(rom,0x1b9200+8*rush_mod_skin::FileId+4);
+            activeSkinStateId=gba::sha1(rom.data()+rush_mod_skin::ModTail,end-rush_mod_skin::ModTail).hex();
+            std::fprintf(stderr,"[mods] %u cosmetic palette colors applied\n",colors);
+        }
+    }
+#endif
     std::string save_path;
     if (!rom.empty() && !save_disabled) {
         if (!cli_save_path.empty()) {
@@ -1836,8 +1878,9 @@ int nds_runner_main(int argc, char** argv) {
     nds_diagnostics_set_identity(rom_sha1.c_str(), rom_name.c_str(),
                                  NDS_RUNNER_BUILD_ID);
     if (!cli_savestate_dir.empty() && !rom_sha1.empty()) {
-        frontend_options.savestate_directory =
-            (std::filesystem::path(cli_savestate_dir) / rom_sha1).string();
+        auto stateRoot=std::filesystem::path(cli_savestate_dir)/rom_sha1;
+        if(!activeSkinStateId.empty())stateRoot/=("skin-"+activeSkinStateId);
+        frontend_options.savestate_directory=stateRoot.string();
         // Measurement escape hatch: savestate identity is build-exact
         // (savestate.cpp load refuses any other build id), which is right for
         // players but makes a cross-build A/B on a pinned state impossible --
@@ -1853,6 +1896,7 @@ int nds_runner_main(int argc, char** argv) {
             (savestate_id_override && savestate_id_override[0])
                 ? savestate_id_override
                 : NDS_RUNNER_BUILD_ID;
+        if(!activeSkinStateId.empty())frontend_options.savestate_build_id+="+skin:"+activeSkinStateId;
         frontend_options.savestate_rom_sha1 = rom_sha1;
     }
     nds_diagnostics_set_versions(NDS_FRAMEWORK_VERSION, NDS_GAME_VERSION);

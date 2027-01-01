@@ -10,11 +10,14 @@ class Modern {
     SDL_Window* window=nullptr;
     SDL_GPUDevice* dev=nullptr;
     SDL_GPUGraphicsPipeline* pipe=nullptr;
+    struct Image { SDL_GPUTexture* texture=nullptr; SDL_GPUTransferBuffer* upload=nullptr; int cols=0,rows=0; } images[2];
     SDL_GPUTexture* texture=nullptr;
     SDL_GPUSampler* sampler=nullptr;
     SDL_GPUTransferBuffer* upload=nullptr;
     SDL_GPUTextureFormat format{};
-    int tx=0,ty=0;
+    int tx=0,ty=0,density=1;
+    void store() { images[density>1]={texture,upload,tx,ty}; }
+    void select(int n) { store(); density=n; const auto& i=images[n>1]; texture=i.texture; upload=i.upload; tx=i.cols; ty=i.rows; }
     bool claimed=false, video=false;
 
     bool image(int cols,int rows) {
@@ -35,7 +38,7 @@ class Modern {
     }
 
     void render(SDL_GPUCommandBuffer* cmd,SDL_GPUTexture* dest,int w,int h,bool menu,int mode) {
-        Layout layout(tx,ty,w,h,menu);
+        Layout layout(tx/density,ty/density,w,h,menu);
         SDL_GPUViewport vp{float(layout.x()),float(layout.y()),float(layout.cw),float(layout.ch),0,1};
         SDL_GPUColorTargetInfo target{};
         target.texture=dest;
@@ -47,7 +50,7 @@ class Modern {
         SDL_SetGPUViewport(pass,&vp);
         SDL_GPUTextureSamplerBinding binding{texture,sampler};
         SDL_BindGPUFragmentSamplers(pass,0,&binding,1);
-        auto vars=layout.uniforms(mode);
+        auto vars=layout.uniforms(mode,density);
         SDL_PushGPUFragmentUniformData(cmd,0,vars.data(),sizeof(vars));
         SDL_DrawGPUPrimitives(pass,3,1,0,0);
         SDL_EndGPURenderPass(pass);
@@ -141,7 +144,8 @@ public:
         return pipe && sampler;
     }
 
-    bool draw(const uint32_t* pixels,int cols,int rows,int w,int h,bool menu,int mode,bool probe) {
+    bool draw(const uint32_t* pixels,int cols,int rows,int w,int h,bool menu,int mode,bool probe,int n=1) {
+        select(n); cols*=n; rows*=n;
         if((cols!=tx || rows!=ty) && !image(cols,rows)) return false;
         auto dst=SDL_MapGPUTransferBuffer(dev,upload,true);
         if(!dst) return false;
@@ -172,8 +176,11 @@ public:
     ~Modern() {
         if(dev) {
             SDL_WaitForGPUIdle(dev);
-            if(upload) SDL_ReleaseGPUTransferBuffer(dev,upload);
-            if(texture) SDL_ReleaseGPUTexture(dev,texture);
+            store();
+            for(auto& i:images) {
+                if(i.upload) SDL_ReleaseGPUTransferBuffer(dev,i.upload);
+                if(i.texture) SDL_ReleaseGPUTexture(dev,i.texture);
+            }
             if(sampler) SDL_ReleaseGPUSampler(dev,sampler);
             if(pipe) SDL_ReleaseGPUGraphicsPipeline(dev,pipe);
             if(claimed) SDL_ReleaseWindowFromGPUDevice(dev,window);

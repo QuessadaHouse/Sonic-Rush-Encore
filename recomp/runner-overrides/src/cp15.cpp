@@ -18,6 +18,7 @@
 #include "savestate.h"
 #include "runtime_arm.h"
 #include "io.h"
+#include "bank_fast.h"
 
 Cp15State g_cp15 = {};
 uint32_t g_cp15_timing_generation = 1u;
@@ -208,6 +209,7 @@ void cp15_reset() {
     g_cp15.high_vectors = true;
     g_cp15.control = (1u << 13);
     if (++g_cp15_timing_generation == 0u) g_cp15_timing_generation = 1u;
+    arm9_code_timing_changed();
     g_class_inputs_valid = false;
     cp15_class_sync();
     bus_fast_refresh();
@@ -279,8 +281,11 @@ extern "C" void runtime_coproc_write(uint32_t cp_num, uint32_t op1,
         return;
     }
     if (crn == 1u || crn == 2u || crn == 6u || crn == 9u)
+    {
         if (++g_cp15_timing_generation == 0u)
             g_cp15_timing_generation = 1u;
+        arm9_code_timing_changed();
+    }
     switch (crn) {
         case 1:  // control register (c1,c0,0)
             if (crm == 0 && op2 == 0) {

@@ -57,6 +57,7 @@ bool nds_gpu2d_threaded();
 // The calling thread always participates and always waits for completion, so
 // this changes only where the work runs, never which frame is presented.
 void nds_gpu2d_set_adaptive_workers(unsigned helpers);
+void nds_gpu2d_set_normal_two_digit_lives(bool enabled);
 unsigned nds_gpu2d_adaptive_workers();
 void nds_gpu2d_shutdown_workers();
 

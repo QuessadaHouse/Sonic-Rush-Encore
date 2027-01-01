@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).absolute().parent))
 from gpu_sdk import prepare
 from metadata import modes, desktop_bars
+from optimize_banks import optimize
 
 runtime_only = "--runtime-only" in sys.argv[1:]
 
@@ -55,6 +56,9 @@ for source in sorted(overrides.rglob("*")):
         target = src / source.relative_to(overrides)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
+# Android keeps the generated banks; the desktop compiles an equivalent, denser set.
+banks = out / "title-banks"
+optimize(host / "title-banks", banks)
 # The renderer and ROM-derived bar sheet must use the same indices.
 (out/"resolutions.inc").write_text("".join(f"{{{w},{h}}},\n" for w,h in modes))
 sdl = prepare(out, here)
@@ -64,19 +68,36 @@ set_property(SOURCE src/frontend.cpp APPEND PROPERTY COMPILE_OPTIONS "-UNDS_HAVE
 set_property(SOURCE vendor/melonds/GPU3D.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "{root.as_posix()}/shaders")
 target_sources(nds_runner PRIVATE {icon_object} src/sonic_diag_log.cpp "{here.as_posix()}/windows.cpp")
 target_include_directories(nds_runner PRIVATE "{out.as_posix()}" "{sdl.as_posix()}/include" "{here.parent.as_posix()}")
-target_link_libraries(nds_runner PRIVATE winmm gdi32 user32 xinput9_1_0 d3d11 dxgi ole32 uuid "{sdl.as_posix()}/lib/libSDL3.dll.a")
-target_compile_definitions(nds_runner PRIVATE NOMINMAX)
+target_link_libraries(nds_runner PRIVATE synchronization winmm gdi32 user32 xinput9_1_0 d3d11 dxgi ole32 uuid "{sdl.as_posix()}/lib/libSDL3.dll.a")
+target_compile_definitions(nds_runner PRIVATE NOMINMAX ENCORE_PRIVATE_HOVER_OFFSCREEN ENCORE_PRIVATE_HOVER_PRESENT_VERIFIED ENCORE_QA_MANUAL_ELIGIBILITY=1)
+# ENCORE_QA_MANUAL_ELIGIBILITY must cover windows.cpp as well as tier3.cpp: the
+# launcher reports a completed save through it. Without it Super never starts.
+# Super Forms: shared eligibility and skin headers live beside recomp/.
+target_include_directories(nds_runner PRIVATE "{here.parent.parent.as_posix()}/manual-header" "{here.parent.parent.as_posix()}/mod-header" "{here.parent.as_posix()}/desktop")
+set_property(SOURCE src/tier3.cpp APPEND PROPERTY COMPILE_DEFINITIONS ENCORE_QA_BOSS_DIRECT_MANUAL=1)
 target_link_options(nds_runner PRIVATE -mwindows -static -Wl,--stack,16777216)
 """)
 compiler = out / "shaders.exe"
 subprocess.run(["g++", here/"shaders.cpp", "-o", compiler, "-ld3dcompiler_47"], check=True)
 subprocess.run([compiler, out/"display.inc"], check=True)
+# A static x64 image under 2 GB needs no .refptr indirection for its globals.
+# Only the runner is C++, so LTO never includes the generated C banks.
 flags = dict(CMAKE_BUILD_TYPE="Release", NDS_BOOTSTRAP_FIRMWARE="ON",
              NDS_ENABLE_COMPUTE_RENDERER="ON", NDS_SDL_BACKEND="SDL3", SDL3_DIR=sdl/"lib/cmake/SDL3",
              NDSRECOMP_COMPILE_JOBS=min(6, int(os.environ.get("RUSH_JOBS", "4"))), NDSRECOMP_COMPILER_CACHE="OFF", CMAKE_POLICY_VERSION_MINIMUM="3.5",
-             CMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG -march=x86-64 -mtune=generic", CMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -march=x86-64 -mtune=generic", NDSRECOMP_TOMLPP_HEADER=root/"deps/toml.hpp",
-             NDS_RECOMP_UI_ROOT=host/"ui", NDS_TITLE_BANK_DIR=host/"title-banks",
+             CMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG -march=x86-64 -mtune=generic -mcmodel=small",
+             CMAKE_CXX_FLAGS_RELEASE=f"-O3 -DNDEBUG -march=x86-64 -mtune=generic -mcmodel=small -flto={int(os.environ.get('RUSH_JOBS', '2'))} -ffat-lto-objects", NDSRECOMP_TOMLPP_HEADER=root/"deps/toml.hpp",
+             NDS_RECOMP_UI_ROOT=host/"ui", NDS_TITLE_BANK_DIR=banks,
              NDS_TITLE_ROM_SHA1="bc617530bb9b6e4179f2e54d7816c38676812dde", NDS_TITLE_VERSION="rush05-recomp")
+# Optional profile-guided build, in this same folder: RUSH_PGO=generate, play the
+# training scenes with the instrumented runner (--bench), then RUSH_PGO=use.
+# Guest code stays untouched; only the runner's own layout and inlining change.
+pgo = os.environ.get("RUSH_PGO", "").upper()
+if pgo:
+    if pgo not in ("GENERATE", "USE"):
+        raise ValueError("RUSH_PGO must be generate or use")
+    flags.update(NDS_PGO_MODE=pgo, NDS_PGO_PARTIAL_TRAINING="ON")
+    flags["CMAKE_CXX_FLAGS_RELEASE"] += " -Wno-error=coverage-mismatch -Wno-coverage-mismatch"
 subprocess.run(["cmake","-G","Ninja","-S",src,"-B",out,*[f"-D{k}={str(v).replace(chr(92),'/')}" for k,v in flags.items()]],check=True)
 subprocess.run(["ninja","-C",out,"-j" + os.environ.get("RUSH_JOBS","16"),"nds_runner"],check=True)
 play = Path(os.environ.get("RUSH_PLAY_DIR", out / "play"))

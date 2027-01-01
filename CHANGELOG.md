@@ -1,13 +1,30 @@
 # Changelog
 
+## v1.2.0 - public preview
+
+- Optional 1x-4x internal 3D resolution, Low Spec mode and an in-game graphics detector. Low Spec may reduce displayed frames without intentionally slowing simulation or audio.
+- Performance: the independently audited PGO candidate averaged 7.22 ms active work/frame versus 9.90 ms for the instrumented 1.1.1 build across 29 fixed routes on Ryzen 5 5600G / RTX 2060 SUPER. No frames exceeded 25 ms in those runs; this is not a universal FPS guarantee. The exact final Windows build must be benchmarked separately.
+- Shader caching and cleanup address boss 2 stalls and memory growth; safe graphics fallback after a video failure.
+- English (Japanese Script) option; optional Japanese voice import stays separate from text.
+- Optional quality-of-life features: Air Boost, Homing Rush, Stomp (Down+A), restart act, and unlockable Super Sonic / Burning Blaze. Original and Encore presets are selectable; gameplay features can be changed individually. The maintainer manually tested both Super Sonic and Burning Blaze in the private Windows build; transformation worked in ordinary acts and the supported regular bosses. See known issues below.
+- Local skin mod manager, expanded Extra Zone presentation, version label, revised setup and optional CD audio import.
+- Hardware 1x/2x and Software 1x passed on the audited PC. 3x/4x may miss frame deadlines. Intel HD, AMD GPUs and Steam Deck have not yet been validated on real hardware. No minimum specification is certified.
+- No ROMs, saves, extracted voice samples or commercial music are distributed.
+
+### Known issues / limitations
+
+- Mirage Road (Boss 3): Super Forms may be unavailable; this encounter relies on its special native damage mechanic. Complete it using the original mechanics.
+- Last Act / Extra Zone: the incorrect secondary-screen or status-panel view can still occur intermittently despite earlier camera fixes. If it occurs, try backing out and re-entering the encounter and report the route, character and screenshot. This is not a guaranteed workaround.
+- 3x and 4x rendering can cause slowdown on some systems. Use Detect Best Settings, 1x/2x, or Low Spec if needed. Intel HD, AMD and Steam Deck have not been validated on real hardware.
+- CD Audio supports eleven individually mapped cues; the original DS music plays elsewhere. The Mod Manager supports cosmetic palette skins only.
+- Maintainer manual QA: Super Sonic, Burning Blaze, QoL, retry/restart, mouse in Special Stages and apparent smooth performance were reported working; this is not universal hardware certification.
+
 ## v1.1.1 - Extra Zone and boss screen hotfix
 
-- Follow the native Extra Zone battle screen rather than retaining the previous DS screen during the character handoff.
-- Extend the Extra Zone arena and follow the boss during the vertical transition; adapt the HUD, ring visibility, team attack, results and farewell to the expanded view.
-- Protect regular boss battles from selecting their status LCD when the native status panel can be identified unambiguously.
-- Optional Japanese ROM page in the Windows installer: import original Japanese voice samples during setup or skip and retain your existing voice settings.
-- Preserve manual screen selection, original gameplay, and existing saves. No new super-form or mod features are included.
-- Clarify the AI-assisted development credit for Encore itself.
+- Expanded Extra Zone widescreen, dynamic battle-screen selection and HUD, rings, team attack, results and farewell presentation.
+- Preventive safeguards against the secondary DS status screen during regular boss encounters; manual layouts remain unchanged.
+- Optional Japan ROM selection after verified USA ROM in the installer, preserving prior preferences when skipped.
+- No experimental super forms or mods in this hotfix.
 
 ## v1.1.0 - Japanese voices, controls and performance
 

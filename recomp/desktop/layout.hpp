@@ -23,8 +23,10 @@ struct Layout {
     }
     int x() const {return (w-cw)/2;}
     int y() const {return (h-ch)/2;}
-    std::array<float,8> uniforms(int mode) const {
-        return {float(cols),float(rows),mode==1?scale*cell:float(mode),mode==1?cell:0.f,float(h)};
+    // density: texels per game pixel along each axis. The aperture grid stays
+    // on game pixels whatever the 3D resolution is.
+    std::array<float,8> uniforms(int mode,int density=1) const {
+        return {float(cols*density),float(rows*density),mode==1?scale*cell:float(mode),mode==1?cell*density:0.f,float(h)};
     }
 };
 }

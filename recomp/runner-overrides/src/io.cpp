@@ -706,6 +706,7 @@ extern "C" uint32_t g_insn_hook_armed = 1u;
 // this TU so it can see the file-local g_brk_ptr.)
 void nds_insn_hook_recompute() {
     g_insn_hook_armed = (g_runtime_deep_trace || g_brk_ptr) ? 1u : 0u;
+    runtime_clear_fast_limit();
 }
 
 // Armed per-insn payload for new-emission banks: the deep-trace register
@@ -994,6 +995,11 @@ bool dma_any_running(int cpu) {
     return false;
 }
 
+// Published result of dma_any_running(); every slice and poll asks for it.
+// Call after changing any DmaChannel::running.
+bool g_dma_running[2] = {};
+void dma_publish(int cpu) { g_dma_running[cpu] = dma_any_running(cpu); }
+
 void dma_trace_push(int cpu, int ch, const DmaChannel& d) {
     ++g_dma_trace_count;
     g_dma_trace[(g_dma_trace_count - 1) % kDmaTraceSize] = {
@@ -1030,6 +1036,7 @@ void dma_start(int cpu, int ch) {
     d.burst_start = true;
     d.running = true;
     d.in_progress = true;
+    dma_publish(cpu);
     runtime_request_yield_poll();
     if (!was_running) g_dma_entry_cycle[cpu] = g_runtime_cycles;
 }
@@ -1692,6 +1699,10 @@ void rtc_write(uint16_t val, bool byte) {
 struct Timer { uint16_t reload, counter, ctrl; unsigned long long accum; };
 Timer g_timer[2][4] = {};
 unsigned long long g_timer_last[2] = {0, 0};
+// Earliest system cycle at which a running timer can overflow (0 = unknown),
+// and the latest tick not yet folded into the counters. See nds_tick_timers.
+unsigned long long g_timer_due[2] = {0, 0};
+unsigned long long g_timer_polled[2] = {0, 0};
 unsigned long long g_display_last = 0;
 const uint32_t kPrescaler[4] = {1, 64, 256, 1024};
 
@@ -1863,6 +1874,8 @@ void nds_io_reset() {
     g_counts = {};
     g_insn_count[0] = g_insn_count[1] = 0;
     std::memset(g_dma, 0, sizeof(g_dma));
+    dma_publish(0);
+    dma_publish(1);
     g_dma_entry_cycle[0] = g_dma_entry_cycle[1] = 0;
     std::memset(g_spi_trace, 0, sizeof(g_spi_trace));
     std::memset(g_irq_trace, 0, sizeof(g_irq_trace));
@@ -1893,6 +1906,8 @@ void nds_io_reset() {
     std::memset(g_sqrt_val, 0, sizeof(g_sqrt_val));
     for (auto& cpu : g_timer) for (auto& t : cpu) t = Timer{};
     g_timer_last[0] = g_timer_last[1] = 0;
+    g_timer_due[0] = g_timer_due[1] = 0;
+    g_timer_polled[0] = g_timer_polled[1] = 0;
     g_display_last = 0;
     g_spicnt = 0; g_spi_resp = 0; g_spi_deadline = UINT64_MAX;
     g_fw_hold = false; g_fw_cmd = 0; g_fw_status = 0;
@@ -2287,6 +2302,25 @@ uint64_t nds_next_system_event_time() {
                              std::min(g_div_deadline, g_sqrt_deadline)));
 }
 
+static uint64_t next_timer_overflow(int cpu) {
+    uint64_t best = UINT64_MAX;
+    for (const Timer& T : g_timer[cpu]) {
+        if ((T.ctrl & 0x84u) != 0x80u) continue;
+        const unsigned long long pre = kPrescaler[T.ctrl & 3u];
+        const unsigned long long span = 0x10000ull - T.counter;
+        best = std::min<uint64_t>(best, g_timer_last[cpu] + (span * pre - T.accum));
+    }
+    return best;
+}
+
+// Bring the counters themselves up to `cpu_cycles` before anything reads,
+// changes or exports them.
+static void nds_sync_timers(int cpu, unsigned long long cpu_cycles) {
+    g_timer_due[cpu] = 0;
+    nds_tick_timers(cpu, cpu_cycles);
+    g_timer_due[cpu] = 0;
+}
+
 uint64_t nds_next_timer_overflow_time() {
     // Timers are catch-up-ticked rather than deadline-scheduled, so the idle
     // fast-forward needs their next overflow as an explicit deadline. Only
@@ -2562,6 +2596,9 @@ void nds_rtc_debug_state(NdsRtcDebugState* out) {
 }
 
 void nds_tick_rtc(unsigned long long system_cycles) {
+    // Not due while (N+1)*33513982/32768 is still ahead of the timestamp.
+    static uint64_t next_ticks = UINT64_MAX, next_due = 0;
+    if (next_ticks == g_rtc_processed_ticks && system_cycles < next_due) return;
     NdsEmuScope emu_region(NDS_EMU_RTC);
     // melonDS schedules event N at floor(N*33513982/32768), starting at N=1.
     // Deriving the due ordinal preserves its fractional phase exactly.
@@ -2576,6 +2613,8 @@ void nds_tick_rtc(unsigned long long system_cycles) {
         else if ((g_rtc_clock_count & 0x7FFFu) == 4u) g_rtc_irq_flag &= ~0x01u;
         rtc_process_irq(1);
     }
+    next_ticks = g_rtc_processed_ticks;
+    next_due = (next_ticks + 1u) * numerator / denominator;
 }
 
 // ── Interrupt controller ────────────────────────────────────────────────
@@ -2617,6 +2656,7 @@ bool io_savestate_export(NdsIoCoreSaveState* out) {
         out->fifo_lastrx[cpu] = g_fifo_lastrx[cpu];
         std::memcpy(out->fifo[cpu], g_fifo[cpu], sizeof(out->fifo[cpu]));
         out->dma_entry_cycle[cpu] = g_dma_entry_cycle[cpu];
+        nds_sync_timers(cpu, g_timer_polled[cpu] << (cpu == 0 ? 1u : 0u));
         out->timer_last[cpu] = g_timer_last[cpu];
         out->exmemcnt[cpu] = g_exmemcnt[cpu];
         out->keycnt[cpu] = g_keycnt[cpu];
@@ -2735,7 +2775,8 @@ bool io_savestate_import(const NdsIoCoreSaveState& in, std::string* error) {
         g_fifo_lastrx[cpu] = in.fifo_lastrx[cpu];
         std::memcpy(g_fifo[cpu], in.fifo[cpu], sizeof(g_fifo[cpu]));
         g_dma_entry_cycle[cpu] = in.dma_entry_cycle[cpu];
-        g_timer_last[cpu] = in.timer_last[cpu];
+        g_timer_last[cpu] = g_timer_polled[cpu] = in.timer_last[cpu];
+        g_timer_due[cpu] = 0;
         g_exmemcnt[cpu] = in.exmemcnt[cpu];
         g_keycnt[cpu] = in.keycnt[cpu];
         for (int ch = 0; ch < 4; ++ch) {
@@ -2758,6 +2799,7 @@ bool io_savestate_import(const NdsIoCoreSaveState& in, std::string* error) {
             g_timer[cpu][ch] = {
                 timer.reload, timer.counter, timer.ctrl, timer.accum};
         }
+        dma_publish(cpu);
     }
     g_vcount = in.vcount;
     g_next_vcount = in.next_vcount;
@@ -3043,7 +3085,7 @@ unsigned long long nds_halt_entry_cycle(int cpu) {
     return g_halt_entry_cycle[cpu & 1];
 }
 
-bool nds_dma_cpu_stalled(int cpu) { return dma_any_running(cpu & 1); }
+bool nds_dma_cpu_stalled(int cpu) { return g_dma_running[cpu & 1]; }
 
 // GXFIFO ARM9 stall flag (melonDS CPUStop_GXStall). Set/cleared by the
 // vendored GPU3D via the NDS shim; scheduler consumption lands with the
@@ -3114,10 +3156,12 @@ void nds_dma_run(int cpu, unsigned long long target_cycles) {
                 // Suspend this channel without completing or reloading it; the
                 // next data-ready event resumes the pending transaction.
                 d.running = false;
+                dma_publish(cpu);
             } else if (gxfifo && request_units == 0u) {
                 // Iteration exhausted: suspend and let the engine's FIFO-level
                 // check re-request the next chunk (melonDS DMA::Run9 tail).
                 d.running = false;
+                dma_publish(cpu);
                 nds_gpu3d_check_fifo_dma();
             }
             continue;
@@ -3135,6 +3179,7 @@ void nds_dma_run(int cpu, unsigned long long target_cycles) {
         }
         d.running = false;
         d.in_progress = false;
+        dma_publish(cpu);
         brk_check();
     }
 }
@@ -3149,6 +3194,20 @@ void nds_tick_display(unsigned long long cyc) {
     // nds_gpu3d_start_frame / vcount144 / vcount215), so what accumulates
     // here is the timeline advance itself -- VCOUNT, HBlank/VBlank edges, IRQ
     // raising -- and not the pixel or geometry work hanging off it.
+    // Most rounds end between two raster edges. Both bounds are derived from the
+    // clock itself, so a reset or a restored state falls through to the scan.
+    static unsigned long long quiet_from = 1, quiet_until = 0;
+    if (cyc >= quiet_from && cyc < quiet_until &&
+        g_display_last >= quiet_from && g_display_last < quiet_until) {
+        g_display_last = cyc;
+        return;
+    }
+    {
+        const unsigned long long line = cyc / kNdsScanlineCycles * kNdsScanlineCycles;
+        const bool hblank = cyc - line >= kNdsHblankStartCycle;
+        quiet_from = hblank ? line + kNdsHblankStartCycle : line;
+        quiet_until = hblank ? line + kNdsScanlineCycles : line + kNdsHblankStartCycle;
+    }
     NdsEmuScope emu_region(NDS_EMU_DISPLAY);
     // The raster advances on the 33.51 MHz system clock
     // (2130 cycles/scanline, 263 physical lines = 560190 cyc/frame). VCOUNT is
@@ -3246,8 +3305,15 @@ void nds_tick_timers(int cpu, unsigned long long cpu_cycles) {
     // Timers. Advance each enabled, non-cascade timer by the elapsed cycles
     // and raise its overflow IRQ (IF bit 3+N). Cascade (count-up) timers
     // are driven by the preceding timer's overflow.
+    // Until the next overflow, advancing the counters is unobservable: every
+    // access to them goes through nds_sync_timers first.
+    if (cyc < g_timer_due[cpu] && cyc >= g_timer_polled[cpu]) {
+        g_timer_polled[cpu] = cyc;
+        return;
+    }
     unsigned long long delta = cyc - g_timer_last[cpu];
-    g_timer_last[cpu] = cyc;
+    g_timer_last[cpu] = g_timer_polled[cpu] = cyc;
+    g_timer_due[cpu] = 0;
     if (delta == 0) return;
     // Placed PAST the delta==0 early-out, so the very common no-op call pays
     // nothing. Covers the MMIO-write call sites in this file as well as the
@@ -3286,6 +3352,7 @@ void nds_tick_timers(int cpu, unsigned long long cpu_cycles) {
                 brk_check();
             }
     }
+    g_timer_due[cpu] = next_timer_overflow(cpu);
 }
 
 uint32_t nds_io_read(uint32_t addr, uint32_t width) {
@@ -3343,7 +3410,7 @@ uint32_t nds_io_read(uint32_t addr, uint32_t width) {
         // melonDS TimerGetCounter/TimerStart first advances the timer bank to
         // the active CPU's exact timestamp.  Scheduler-end ticking alone is
         // too coarse for a timer accessed midway through a slice.
-        nds_tick_timers(cpu, g_runtime_cycles);
+        nds_sync_timers(cpu, g_runtime_cycles);
         int t = (addr - 0x04000100u) / 4u;
         uint32_t off = (addr - 0x04000100u) % 4u;
         uint32_t reg = g_timer[cpu][t].counter | (g_timer[cpu][t].ctrl << 16);
@@ -3525,7 +3592,7 @@ void nds_io_write(uint32_t addr, uint32_t value, uint32_t width) {
         // TimerStart calls RunTimers before changing enable/prescaler state.
         // Without this, enabling midway through a scheduler slice incorrectly
         // counts the pre-enable portion of that slice and advances the phase.
-        if (writes_ctrl) nds_tick_timers(cpu, g_runtime_cycles);
+        if (writes_ctrl) nds_sync_timers(cpu, g_runtime_cycles);
         if (off == 0 && width >= 2) T.reload = static_cast<uint16_t>(value);
         if (writes_ctrl) {
             uint16_t newctrl = static_cast<uint16_t>(value >> (off == 2 ? 0 : 16));

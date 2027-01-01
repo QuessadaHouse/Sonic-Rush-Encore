@@ -2,7 +2,7 @@
 
 # Sonic Rush Encore
 
-**An independent fan-made enhancement fork of Sonic Rush Rescreened.** Built by Quessada House, based on [Sonic Rush Rescreened v0.9.2 beta](https://github.com/lachateauquay/Sonic-Rush-Rescreened) by laChateauQuay. Encore has its own direction and is not a replacement for Rescreened. Encore is an AI-assisted adaptation, with development, testing, and project direction by Wesley Quessada / Quessada House.
+**An independent fan-made enhancement fork of Sonic Rush Rescreened.** Built by Quessada House, based on [Sonic Rush Rescreened v0.9.2 beta](https://github.com/lachateauquay/Sonic-Rush-Rescreened) by laChateauQuay. Encore has its own direction and is not a replacement for Rescreened.
 
 > **Security notice:** The withdrawn beta installer was flagged by Microsoft Defender. The new 1.0 Windows installer was built separately, tested by the maintainer and scanned without a new detection. No antivirus vendor has confirmed the earlier alert was a false positive. Do not run the withdrawn beta or disable security protections. See [SECURITY.md](SECURITY.md).
 
@@ -10,7 +10,7 @@
 
 ## What's new
 
-- Seven selectable languages: English, Japanese, French, German, Italian, Spanish, and Brazilian Portuguese.
+- Eight selectable text options: English, Japanese, French, German, Italian, Spanish, Brazilian Portuguese, and English (Japanese Script), translated from Japanese by Windii Gaylord. Voice selection stays independent.
 - Brazilian Portuguese dialogue, menus, stage selection and results; restored language selection for the original localized versions.
 - Contextual camera adaptations to make hazards, routes and movement originally split across two screens readable on one display.
 - Special Stages playable with controller or mouse, adjusted action prompts and retry support.
@@ -59,7 +59,11 @@ See [BUILD-ENCORE.md](BUILD-ENCORE.md) for the tested Windows build and package 
 
 - Original game: SEGA, Sonic Team and Dimps.
 - Original PC/Android port, single-screen foundation and upstream work: **laChateauQuay / Sonic Rush Rescreened**.
+- English (Japanese Script): translated from Japanese by **Windii Gaylord** ([YouTube](https://www.youtube.com/@WindiiGitlord), [blog](https://browniehideout.wordpress.com)).
 - Encore additions: **Wesley Quessada / Quessada House**, fan translation, localization, adaptations, implementation and testing.
+- **AI disclosure:** Sonic Rush Encore is an AI-assisted adaptation. AI tools were used for development, debugging and testing assistance, under the direction and review of Wesley Quessada.
+- Encore is free. If you want to support Wesley as a creator and his free projects, [Quessada House on Ko-fi](https://ko-fi.com/quessadahouse) is entirely optional; no payment, account or Discord membership is required to play.
+- On the first launch of a fresh installation, choose Original or Encore, then choose text and voice languages independently. Both start at native 1x internal resolution; Original disables Quality of Life options, while Encore enables verified optional features. Super Forms still require legitimate Extra Zone completion. Existing saves and preferences are not replaced, and settings can be changed later.
 - Other upstream contributors and libraries: see [NOTICE.md](NOTICE.md).
 
 GPL-covered source remains **GPL-3.0-or-later**. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) for upstream dependency terms. This unofficial fan project is unaffiliated with SEGA. No original ROM, commercial soundtrack, extracted game asset package, save or proprietary game data archive is included.
@@ -77,9 +81,7 @@ Xbox-compatible controllers continue using XInput. SDL3 Gamepad is available as 
 
 ### Optional Japanese voices (Windows)
 
-During Windows setup, choose your own verified USA revision 0 ROM, then optionally choose your original Japanese ROM. Select **Skip Japanese voices** to keep your existing audio setting. Selecting the Japanese ROM during setup imports its voice samples locally and enables Japanese voices automatically.
-
-If you skipped that step, import your own unmodified Sonic Rush USA revision 0 cartridge first, then
+Import your own unmodified Sonic Rush USA revision 0 cartridge first, then
 use **Import Japanese Voices** from the Start menu (or run
 `SonicRushEncore.exe --import-jp-voices`) and select your own original
 Japanese-region cartridge dump. The local importer validates both complete
@@ -88,6 +90,8 @@ overlay is stored in the installation directory. Select **Voice Language**
 in the game options, choose English or Japanese, and press A to restart.
 Text language, music options, original cartridge, and save remain separate.
 No ROM, voices, or music are distributed by this source change.
+
+Existing 1.1 Japanese voice packs remain compatible and keep all 424 original imported references. To include the additional regional title cue, use Import Japanese Voices again with your own original Japanese ROM. If you no longer have that ROM, your old pack still works; the title cue remains the USA version. Text language and soundtrack options remain independent.
 
 
 ### Release notifications (Windows)

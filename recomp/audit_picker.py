@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from zipfile import ZipFile
 
-from package_picker import BUILD, MODULES, NOTICES, OUT, SCRIPTS
+from package_picker import BUILD, FORMS, MODULES, NOTICES, OUT, SCRIPTS, numpy_member
 from windows.builder import download
 
 
@@ -25,7 +25,7 @@ def members(archive):
 
 def check_scripts(archive, prefix="", windows=False):
     for name, source in SCRIPTS.items():
-        if windows or not (name.startswith("desktop/") or name.startswith("encore") or name in {"prepare_local_hd_pack.py", "verified_manifest.json", "jp_voice_import.py", "jp-voice-manifest.json"}):
+        if windows or not (name.startswith("desktop/") or name.startswith("encore") or name in {"prepare_local_hd_pack.py", "verified_manifest.json", "jp_voice_import.py", "jp-voice-manifest.json", "jp_script.py", "jp-script-en.json"}):
             require(archive.read(prefix + name) == Path(source).read_bytes(),
                     f"Unexpected script contents: {name}")
 
@@ -43,12 +43,21 @@ def windows():
         expected.update(notice.as_posix() for notice in NOTICES)
         expected.update("scripts/" + name for name in SCRIPTS)
         expected.update("python/" + name for name in originals)
+        expected.update(FORMS)
+        expected.add("scripts/forms/numpy-runtime.zip")
         require(members(archive) == expected, "Unexpected Windows payload entries")
         for name in originals:
             require(archive.read("python/" + name) == runtime.read(name),
                     f"Unexpected Python runtime contents: {name}")
         require(archive.read("scripts/desktop/__init__.py") == b"", "Unexpected package marker")
         check_scripts(archive, "scripts/", windows=True)
+        for name, source in FORMS.items():
+            require(archive.read(name) == source.read_bytes(), f"Unexpected forms contents: {name}")
+        wheel = download(BUILD / "portable", "numpy", *lock["numpy"])
+        with ZipFile(BytesIO(archive.read("scripts/forms/numpy-runtime.zip"))) as packed, ZipFile(wheel) as source:
+            require(members(packed) == {n for n in source.namelist() if numpy_member(n)}, "Unexpected numpy subset")
+            for name in packed.namelist():
+                require(packed.read(name) == source.read(name), f"Unexpected numpy contents: {name}")
     return binary
 
 

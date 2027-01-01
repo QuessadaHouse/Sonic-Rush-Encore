@@ -74,6 +74,18 @@ bool nds_gpu3d_display_readback_latency();
 // carry the same RGB6/alpha5 values as the integer surface above, normalized
 // by 63 and 31. Zero unless an accelerated renderer is active at scale > 1.
 uint32_t nds_gpu3d_compute_output_texture_hires();
+// CPU view of that surface for a presenter which composites on the CPU. Only
+// maintained while scale > 1. latch() binds the newest completed raster to a
+// 2D back buffer at its first scanline; hires() returns what was latched for
+// a buffer, or pixels=nullptr when there is none (scale 1, software renderer,
+// scrolled BG0, resize in flight). Texels are 0xAARRGGBB, 8 bits a channel.
+struct NdsGpu3dHires {
+    const uint32_t* pixels = nullptr;
+    int width = 0, scale = 1;   // native raster width; the surface is width*scale x 192*scale
+    uint16_t master_bright = 0;
+};
+void nds_gpu3d_hires_latch(unsigned buffer, uint16_t master_bright);
+NdsGpu3dHires nds_gpu3d_hires(unsigned buffer);
 
 struct NdsGpu3dProfile {
     uint64_t vcount215_ns;

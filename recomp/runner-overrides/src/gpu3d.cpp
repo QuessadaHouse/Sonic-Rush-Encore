@@ -34,6 +34,11 @@
 #include "ComputeHost.h"
 #endif
 
+// See nds_gpu3d_set_draw_skip.
+static bool g_raster_skip_requested = false;
+static bool g_raster_deferred = false;
+static bool g_raster_stale = false;
+bool nds_gpu2d_draw_required();
 namespace {
 
 melonDS::NDS g_nds;
@@ -163,6 +168,13 @@ const uint32_t* g_compute_pbo_map = nullptr;
 size_t g_compute_pbo_bytes = 0;
 // Completion of the queued pack, in both readback modes.
 GLsync g_compute_fence = nullptr;
+// High-resolution copies for the CPU presenter. Three are enough: one being
+// presented, one bound to the 2D back buffer and one being written by the GPU.
+struct HiresSlot { GLuint pbo = 0; const uint32_t* map = nullptr; };
+HiresSlot g_hires[3];
+int g_hires_width = 0, g_hires_scale = 1;
+int g_hires_writing = -1, g_hires_ready = -1;
+struct HiresLatch { int slot = -1; uint16_t master_bright = 0; } g_hires_latched[2];
 // Emitted once at renderer start so a field diagnostics bundle says which
 // readback path produced its numbers.
 const char* g_compute_readback_mode = "glMapBuffer";
@@ -225,6 +237,15 @@ void compute_readback_shutdown() {
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         glDeleteBuffers(1, &g_compute_pbo);
     }
+    for (auto& slot : g_hires) if (slot.pbo) {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
+        if (slot.map) glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        glDeleteBuffers(1, &slot.pbo);
+        slot = {};
+    }
+    g_hires_writing = g_hires_ready = -1;
+    for (auto& latch : g_hires_latched) latch = {};
     g_compute_pbo = 0;
     g_compute_pbo_map = nullptr;
     g_compute_pbo_bytes = 0;
@@ -266,6 +287,21 @@ void compute_readback_init(uint32_t render_width) {
         return;
     }
     g_compute_readback_mode = "persistent map";
+    if (g_internal_scale <= 1u) return;
+    g_hires_width = static_cast<int>(render_width);
+    g_hires_scale = g_internal_scale;
+    const auto hires_bytes = static_cast<GLsizeiptr>(bytes) * g_hires_scale * g_hires_scale;
+    for (auto& slot : g_hires) {
+        glGenBuffers(1, &slot.pbo);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
+        buffer_storage(GL_PIXEL_PACK_BUFFER, hires_bytes, nullptr, flags);
+        slot.map = static_cast<const uint32_t*>(
+            glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, hires_bytes, flags));
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    }
+    // Losing these only loses the extra density; the native picture stays.
+    if (compute_gl_stage_failed("high-resolution readback buffer"))
+        for (auto& slot : g_hires) slot.map = nullptr;
 }
 
 void compute_readback_failed(const char* stage) {
@@ -276,7 +312,11 @@ void compute_readback_failed(const char* stage) {
         std::fprintf(stderr, "[gpu3d] compute frame %s failed\n", stage);
         g_compute_runtime_failed = true;
     }
-    scheduler_terminal_halt_all("compute frame render/readback failure");
+    // Encore: a driver reset or lost context must not end the run. This frame
+    // goes without 3D and the frontend moves to the software renderer before
+    // the next one. Only an explicitly required compute renderer still halts.
+    if (nds_gpu3d_renderer_requires_compute())
+        scheduler_terminal_halt_all("compute frame render/readback failure");
 }
 
 void compute_submit_readback() {
@@ -292,6 +332,18 @@ void compute_submit_readback() {
         glBindTexture(GL_TEXTURE_2D, nds_gpu3d_compute_output_texture());
         glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE,
                       nullptr);
+        g_hires_writing = -1;
+        for (int i = 0; i < 3; ++i)
+            if (g_hires[i].map && i != g_hires_ready &&
+                i != g_hires_latched[0].slot && i != g_hires_latched[1].slot) g_hires_writing = i;
+        if (g_hires_writing < 0 && g_hires[0].map)
+            for (int i = 0; i < 3; ++i)
+                if (i != g_hires_latched[0].slot && i != g_hires_latched[1].slot) g_hires_writing = i;
+        if (g_hires_writing >= 0) {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, g_hires[g_hires_writing].pbo);
+            glBindTexture(GL_TEXTURE_2D, nds_gpu3d_compute_output_texture_hires());
+            glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        }
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         // Persistent, non-coherent mapping: the pack's writes only become
         // visible through the CPU view once this barrier has retired, and
@@ -391,11 +443,14 @@ void compute_finish_readback() {
         ++g_gpu3d_profile.compute_map_calls;
         ++g_gpu3d_profile.compute_sync_calls;
     }
+    // Reported once; the frontend then continues with the software renderer.
     if (!valid || failed) {
         compute_readback_failed("readback map");
         return;
     }
     g_compute_frame_ready = true;
+    if (g_hires_writing >= 0) g_hires_ready = g_hires_writing;
+    g_hires_writing = -1;
 }
 #endif
 
@@ -866,6 +921,27 @@ uint32_t nds_gpu3d_compute_output_texture_hires() {
 #endif
 }
 
+void nds_gpu3d_hires_latch(unsigned buffer, uint16_t master_bright) {
+#if defined(NDS_HAVE_COMPUTE_RENDERER)
+    const auto& gpu = g_nds.GPU.GPU3D;
+    const bool shown = g_compute_frame_ready && !gpu.AbortFrame && gpu.GetRenderXPos() == 0;
+    g_hires_latched[buffer & 1u] = {shown ? g_hires_ready : -1, master_bright};
+#else
+    (void)buffer; (void)master_bright;
+#endif
+}
+
+NdsGpu3dHires nds_gpu3d_hires(unsigned buffer) {
+#if defined(NDS_HAVE_COMPUTE_RENDERER)
+    const auto& latch = g_hires_latched[buffer & 1u];
+    if (latch.slot >= 0 && g_hires[latch.slot].map)
+        return {g_hires[latch.slot].map, g_hires_width, g_hires_scale, latch.master_bright};
+#else
+    (void)buffer;
+#endif
+    return {};
+}
+
 static bool use_compute_renderer_width(uint32_t render_width) {
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     g_compute_shader_setup_failed = false;
@@ -1183,6 +1259,7 @@ bool gpu3d_savestate_import(const NdsGpu3dSaveState& in,
                 sizeof g_nds.GPU.VRAMFlat_TexPal);
     auto& gpu = g_nds.GPU.GPU3D;
     gpu.GetCurrentRenderer().Reset(g_nds.GPU);
+    g_raster_deferred = g_raster_stale = false;
     gpu.RenderFrameIdentical = false;
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     g_display_readback_latency = false;
@@ -1211,6 +1288,7 @@ bool gpu3d_savestate_import(const NdsGpu3dSaveState& in,
 }
 
 void nds_gpu3d_reset() {
+    g_raster_deferred = g_raster_stale = false;
     g_nds.ARM9Timestamp = 0;
     g_nds.GPU.GPU3D.Reset();
     // Match the retail/melonDS POWCNT1 reset value 0x820F.
@@ -1258,6 +1336,16 @@ void nds_gpu3d_write(uint32_t addr, uint32_t value, uint32_t width) {
     // (GXFIFO stall/IRQ/DMA decisions inside the vendored write paths).
     g_nds.ARM9Timestamp = g_runtime_cycles;
     auto& g3 = g_nds.GPU.GPU3D;
+    if (!g_runtime_deep_trace) {
+        // The trace has no reader in the interactive frontend, and streaming
+        // 48 bytes per command evicts the game's own data from small caches.
+        switch (width) {
+            case 1:  g3.Write8(addr, static_cast<melonDS::u8>(value)); break;
+            case 2:  g3.Write16(addr, static_cast<melonDS::u16>(value)); break;
+            default: g3.Write32(addr, value); break;
+        }
+        return;
+    }
     ++g_gx_write_trace_count;
     NdsGxWriteTraceEntry& e =
         g_gx_write_trace[(g_gx_write_trace_count - 1) % kGxWriteTraceSize];
@@ -1283,6 +1371,17 @@ void nds_gpu3d_set_power(uint16_t powcnt1) {
 void nds_gpu3d_run(unsigned long long arm9_cycles) {
     g_nds.ARM9Timestamp = arm9_cycles;
     auto& g3 = g_nds.GPU.GPU3D;
+    if (!g_runtime_deep_trace) {
+        // GPU3D::Run()'s own early-out, before the per-round call and trace.
+        if (!g3.GeometryEnabled || g3.FlushRequest ||
+            (g3.CmdPIPE.IsEmpty() && !(g3.GXStat & (1u << 27)))) {
+            g3.Timestamp = arm9_cycles >> g_nds.ARM9ClockShift;
+            return;
+        }
+        NdsEmuScope emu_region(NDS_EMU_GEOM);
+        g3.Run();
+        return;
+    }
     const uint32_t stat_before = g3.GXStat;
     const int32_t cc_before = g3.CycleCount;
     // CPU-SIDE GEOMETRY ENGINE. Called once per scheduler round (~600k/s), so
@@ -1328,7 +1427,37 @@ void nds_gpu3d_check_fifo_irq() {
     g_nds.GPU.GPU3D.CheckFIFOIRQ();
 }
 
+// Optional Low Spec preset: leave the raster of a frame that will not be
+// presented undone. The geometry engine and its latched list are untouched.
+
+void nds_gpu3d_set_draw_skip(bool skip) { g_raster_skip_requested = skip; }
+
+static void raster_latched_frame() {
+    if (g_raster_stale) {
+        // The renderer did not see the previous list, so "unchanged since the
+        // last list" says nothing about the pixels it still holds.
+        g_nds.GPU.GPU3D.RenderFrameIdentical = false;
+        g_raster_stale = false;
+    }
+    g_nds.GPU.GPU3D.VCount215(g_nds.GPU);
+}
+
+void nds_gpu3d_draw_deferred() {
+    if (!g_raster_deferred) return;
+    g_raster_deferred = false;
+    raster_latched_frame();
+#if defined(NDS_HAVE_COMPUTE_RENDERER)
+    if (g_nds.GPU.GPU3D.IsRendererAccelerated()) {
+        g_compute_rendered_frame = true;
+        compute_submit_readback();
+        compute_finish_readback();
+    }
+#endif
+}
+
 void nds_gpu3d_vcount144() {
+    // No raster was started for this frame, so there is none to wait for.
+    if (g_raster_deferred) return;
     // 3D frame boundary reached from the display tick. EXACT: three calls a
     // frame, each potentially a full renderer barrier, so sampling them at
     // 1-in-N would be a lottery ticket on a ~1 ms cost.
@@ -1364,8 +1493,13 @@ void nds_gpu3d_vcount215() {
         g_display_readback_latency && g_compute_readback_pending)
         compute_finish_readback();
 #endif
+    g_raster_deferred = g_raster_skip_requested && !nds_gpu2d_draw_required();
+    if (g_raster_deferred) {
+        g_raster_stale = true;
+        return;
+    }
     if (!profiling()) {
-        g_nds.GPU.GPU3D.VCount215(g_nds.GPU);
+        raster_latched_frame();
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
         if (g_nds.GPU.GPU3D.IsRendererAccelerated())
             g_compute_rendered_frame = true;
@@ -1378,7 +1512,7 @@ void nds_gpu3d_vcount215() {
         return;
     }
     const auto start = ProfileClock::now();
-    g_nds.GPU.GPU3D.VCount215(g_nds.GPU);
+    raster_latched_frame();
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     if (g_nds.GPU.GPU3D.IsRendererAccelerated())
         g_compute_rendered_frame = true;

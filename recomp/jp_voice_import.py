@@ -61,7 +61,7 @@ def build(usa_path, jp_path):
         if key in entries or digest(original) != source_hash or digest(replacement) != target_hash:
             raise ValueError(f"Unverified voice: {path}/{cue}")
         entries[key] = replacement
-    if len(entries) != 424:
+    if len(entries) != 425:
         raise ValueError("Incomplete voice manifest")
     out = bytearray(b"RJV1"+struct.pack("<I",len(entries)))
     for (fid,aid,sid), data in sorted(entries.items()):
@@ -84,7 +84,7 @@ def main():
     finally:
         if os.path.exists(temp):
             os.unlink(temp)
-    print("Imported 424 verified Japanese voice references. English remains available.")
+    print("Imported 425 verified Japanese voice references, including the title cue. English remains available.")
 
 if __name__=="__main__":
     try:

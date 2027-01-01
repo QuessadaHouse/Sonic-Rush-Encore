@@ -34,6 +34,7 @@ struct Tier3TraceEvent {
 // entry, a SWI/IRQ vector takes over, or the slice cap is reached. State is
 // synced g_cpu→interp on entry and interp→g_cpu on exit.
 void tier3_run(uint32_t pc);
+void tier3_set_extra_two_digit_lives(bool enabled);
 
 uint32_t tier3_debug_trace_copy(Tier3TraceEvent* out, uint32_t max_entries);
 

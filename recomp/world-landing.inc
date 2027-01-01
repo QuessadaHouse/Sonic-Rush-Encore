@@ -174,6 +174,12 @@ struct WorldFrame {
     uint16_t worldExtent[2]{};
     bool pauseHud=false, pauseSprites=false;
     unsigned stageClock=0;
+    uint32_t superFxOwner=0,superFxDrawToken=0,superFxDrawClock=0;
+    unsigned superFxStage=0;
+    int superFxX=0,superFxY=0;
+    // Native submitted player projection, private Stomp presentation only.
+    uint32_t stompFxOwner=0,stompFxStage=0,stompFxPoseClock=0;
+    int stompFxX=0,stompFxY=0;int32_t stompFxRawX=0,stompFxRawY=0;
     uint8_t openingAlpha=0, flightWhite=0, fadeBlack=0;
     struct HudPixel { int at; uint32_t color; };
     std::vector<HudPixel> openingPixels;
@@ -415,6 +421,8 @@ struct WorldFrame {
         margins::gliderLandingNearClip=false;
         margins::Timer timer{margins::scene};
         width=0;
+        superFxOwner=superFxDrawToken=superFxDrawClock=0;
+        stompFxOwner=0;
         flightPillarEdge=-1;
         flightSky.clear();
         struct Reset {
@@ -1084,6 +1092,32 @@ struct WorldFrame {
         projectionY=projected3D ? cameraY-worldTop : dy[0];
         modelX=pose.screen[0]+projectionX;
         modelY=pose.screen[1]+projectionY;
+        // Match the same submitted pose, camera origin and crop used for the
+        // image being presented, rather than reading the live actor later.
+        static const bool privateSuperFx=std::getenv("RUSH_SUPER_QA_TRANSITION")&&std::getenv("RUSH_SUPER_POC");
+        if(privateSuperFx && zone<7 && player>=0x02000000u && player<0x023ff000u &&
+           !pauseHud && !fadeBlack && !flightWhite && width && height){
+            superFxOwner=player;superFxStage=unsigned(zone)|(unsigned(act)<<8);
+            superFxX=projected3D?modelX:playerX-worldLeft;
+            superFxY=projected3D?modelY:playerY-worldTop;
+            const auto& tag=margins::visibleSuperDraw;
+            if(tag.token&&tag.actor==superFxOwner&&tag.stage==superFxStage&&
+               (tag.clock>stageClock?tag.clock-stageClock:stageClock-tag.clock)<=2u){
+                superFxDrawToken=tag.token;superFxDrawClock=tag.clock;
+            }
+        }
+
+        static const bool privateStompFx=[](){const char* e=std::getenv("RUSH_QOL_QA_STOMP_FX");return e&&e[0]=='1'&&!e[1];}();
+        // Actual submitted player projection only. Keep exact pose clock
+        // rather than assuming the front frame and native actor tick coincide.
+        // Host witness history must match this exact tick, never fallback.
+        if(privateStompFx&&zone<7&&act<2&&player>=0x02000000u&&player<0x023ff000u&&
+           projected3D&&pose.valid&&pose.clock<=stageClock&&stageClock-pose.clock<=2u&&
+           !pauseHud&&!fadeBlack&&!flightWhite&&!openingAlpha&&width&&height){
+            stompFxOwner=player;stompFxStage=unsigned(zone)|(unsigned(act)<<8);stompFxPoseClock=pose.clock;
+            stompFxX=modelX;stompFxY=modelY;stompFxRawX=pose.position[0];stompFxRawY=pose.position[1];
+        }
+
         if(margins::tracePlayer() && margins::visiblePlayer.valid) {
             const auto& p=margins::visiblePlayer;
             fprintf(stderr,"motion world %u %u %d %d %d %d %d %d %d %d %d %d %d\n",

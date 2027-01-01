@@ -1,10 +1,13 @@
 #pragma once
 #include "session_checkpoint.h"
 #include "localized_options.hpp"
+#include "retry_mouse.hpp"
 namespace desktop {
 struct SpecialRetry {
     NdsSessionCheckpointPtr checkpoint;
     unsigned id=~0u, introTicks=0, missingTicks=0;
+    enum Prompt { Failure, RestartAct, RestartSpecial };
+    Prompt prompt=Failure;
     bool modal=false, armed=false, waitRelease=false;
     unsigned selected=0,last=0;
     int w=0,h=0;
@@ -45,11 +48,21 @@ struct SpecialRetry {
         const auto fail=read(result+0xbd0u),success=read(result+0xbd4u);
         return fail>=120&&fail<180&&success==~0u;
     }
-    void open(const uint32_t* p,int width,int height) {
+    template<class Read> bool canPauseRestart(SonicScene scene,Read read) const {
+        if(!armed||!checkpoint||scene!=SonicScene::SpecialStagePlay)return false;
+        const auto work=read(0x0231f5c0u),result=read(0x0231f5bcu);
+        if(!valid(work)||read(work+4)!=id||!valid(result,0x023ff428u))return false;
+        // No failure/success animation, reward or transition can be active.
+        // Before dynamic proof, only the exact idle sentinel is accepted.
+        return read(result+0xbd0u)==~0u&&read(result+0xbd4u)==~0u;
+    }
+    void open(const uint32_t* p,int width,int height,Prompt kind=Failure) {
+        prompt=kind;
         w=width;h=height;base.assign(p,p+w*h);
         renderedLang=renderedChoice=-1; renderedFont=nullptr;
-        modal=true;selected=0;last=~0u;armed=false;
-        fprintf(stderr,"[special-retry] offered stage=%u\n",id);
+        modal=true;selected=kind==Failure?0u:1u;last=~0u;armed=false;
+        if(kind==Failure)fprintf(stderr,"[special-retry] offered stage=%u\n",id);
+        else fprintf(stderr,"[restart-pause] confirmation kind=%d\n",int(kind));
     }
     // 0 retry, 1 native continuation, -1 waiting for a decision.
     int input(unsigned k) {
@@ -110,6 +123,12 @@ struct SpecialRetry {
         static constexpr const wchar_t* line2[]={L"SPECIAL STAGE?",L"LE D\u00c9FI ?",L"WIEDERHOLEN?",L"LA ZONA SPECIALE?",L"LA FASE ESPECIAL?",L"\u3082\u3046\u4e00\u5ea6\uff1f",L"ESPECIAL DE NOVO?"};
         static constexpr const wchar_t* yes[]={L"RETRY",L"REJOUER",L"NEUSTART",L"RIPROVA",L"REINTENTAR",L"\u30ea\u30c8\u30e9\u30a4",L"TENTAR"};
         static constexpr const wchar_t* no[]={L"EXIT",L"QUITTER",L"VERLASSEN",L"ESCI",L"SALIR",L"\u3084\u3081\u308b",L"SAIR"};
+        static constexpr const wchar_t* act1[]={L"RESTART",L"RECOMMENCER",L"AKT",L"RICOMINCIARE",L"¿REINICIAR",L"アクトを",L"REINICIAR"};
+        static constexpr const wchar_t* act2[]={L"THIS ACT?",L"CET ACTE ?",L"NEU STARTEN?",L"L'ATTO?",L"EL ACTO?",L"やり直す？",L"ESTE ATO?"};
+        static constexpr const wchar_t* restartSpecial1[]={L"RESTART THIS",L"RECOMMENCER",L"SPEZIALSTAGE",L"RICOMINCIARE",L"\u00bfREINICIAR",L"\u30b9\u30da\u30b7\u30e3\u30eb\u30b9\u30c6\u30fc\u30b8\u3092",L"REINICIAR A"};
+        static constexpr const wchar_t* restartSpecial2[]={L"SPECIAL STAGE?",L"LE D\u00c9FI ?",L"NEU STARTEN?",L"LA ZONA SPECIALE?",L"LA FASE ESPECIAL?",L"\u3084\u308a\u76f4\u3059\uff1f",L"FASE ESPECIAL?"};
+        static constexpr const wchar_t* restartYes[]={L"RESTART",L"RELANCER",L"NEUSTART",L"RIAVVIA",L"REINICIAR",L"\u3084\u308a\u76f4\u3059",L"REINICIAR"};
+        static constexpr const wchar_t* cancel[]={L"CANCEL",L"ANNULER",L"ABBRUCH",L"ANNULLA",L"CANCELAR",L"キャンセル",L"CANCELAR"};
         lang=std::clamp(lang,0,6);
         if(renderedLang==lang && renderedChoice==int(selected) && renderedFont==font && !frame.empty())return frame.data();
         renderedLang=lang;renderedChoice=int(selected);renderedFont=font;
@@ -117,8 +136,8 @@ struct SpecialRetry {
         // Fixed DS pixel grid, like the original confirmation box. Match its
         // stepped monochrome frame, two-row gold stripes, bright jewel-blue
         // raised selection and shaded cyan inactive button without stretching.
-        constexpr int pw=184,ph=96;
-        const int x=(w-pw)/2,y=(h-ph)/2+13;
+        constexpr int pw=RetryButtonGeometry::panelWidth,ph=RetryButtonGeometry::panelHeight;
+        const int x=(w-pw)/2,y=RetryButtonGeometry::top(h);
         auto pixel=[&](int xx,int yy,uint32_t color){
             if(xx>=0&&xx<w&&yy>=0&&yy<h)frame[yy*w+xx]=color;
         };
@@ -144,11 +163,11 @@ struct SpecialRetry {
         shape(x+2,y+2,pw-4,ph-4,7,0xffbababau);
         shape(x+3,y+3,pw-6,ph-6,6,0xfffbfbfbu);
         stripes(x+8,y+8,pw-16,ph-16,4);
-        label(line1[lang],w/2,y+25,162,10,0xff000000u,0xfffbfbfbu,true);
-        label(line2[lang],w/2,y+41,162,10,0xff000000u,0xfffbfbfbu,true);
+        label((prompt==RestartAct?act1:prompt==RestartSpecial?restartSpecial1:line1)[lang],w/2,y+25,162,10,0xff000000u,0xfffbfbfbu,true);
+        label((prompt==RestartAct?act2:prompt==RestartSpecial?restartSpecial2:line2)[lang],w/2,y+41,162,10,0xff000000u,0xfffbfbfbu,true);
         for(int i=0;i<2;++i) {
             const bool active=i==int(selected);
-            const int cx=w/2+(i?38:-38),cy=y+70;
+            const int cx=RetryButtonGeometry::cx(w,i),cy=RetryButtonGeometry::cy(h);
             if(active){
                 shape(cx-36,cy-16,72,32,6,0xff009afbu);
                 shape(cx-34,cy-14,68,28,5,0xff000082u);
@@ -166,7 +185,7 @@ struct SpecialRetry {
                 shape(cx-26,cy-6,52,14,1,0xff20bafbu);
                 for(int j=cy+6;j<cy+9;++j)for(int k=cx-26;k<cx+26;++k)pixel(k,j,0xff38a2cbu);
             }
-            label(i?no[lang]:yes[lang],cx,cy,50,9,0xfffbfbfbu,active?0xff000082u:0xff10698au,false);
+            label(i?(prompt==Failure?no[lang]:cancel[lang]):(prompt==Failure?yes[lang]:restartYes[lang]),cx,cy,50,9,0xfffbfbfbu,active?0xff000082u:0xff10698au,false);
         }
         return frame.data();
     }

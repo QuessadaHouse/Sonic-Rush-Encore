@@ -39,6 +39,11 @@
 !/recomp/windows/downloads.json
 !/recomp/encore-localization.json
 !/recomp/jp-voice-manifest.json
+!/recomp/jp-script-en.json
+!/manual-header/
+!/manual-header/*.hpp
+!/mod-header/
+!/mod-header/*.hpp
 !/recomp/build_armv7_python.sh
 !/tools/
 !/tools/**/
@@ -67,3 +72,9 @@ controls.cfg.tmp
 update-notifications.cfg
 update-check.utc
 update-notified.version
+
+# MIT retargeting source attribution; generated packs remain untracked
+!/tools/superforms/README.md
+!/tools/superforms/reference/LICENSE
+!/tools/superforms/reference/COMMIT.txt
+sr_super_*.bin

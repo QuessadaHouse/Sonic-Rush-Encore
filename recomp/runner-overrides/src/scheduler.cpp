@@ -83,11 +83,16 @@ constexpr uint64_t kIterCap        = 64;   // system cycles per outer iteration
 // rendezvous grid, so omitting a deadline can move an IPCSYNC write across the
 // peer's poll despite each CPU's local instruction timing being exact.
 uint64_t next_scheduled_event_time() {
-    const uint64_t line_base = (g_sys_timestamp / kNdsScanlineCycles) * kNdsScanlineCycles;
-    const uint64_t pos = g_sys_timestamp - line_base;
-    const uint64_t lcd = (pos < kNdsHblankStartCycle)
-        ? line_base + kNdsHblankStartCycle
-        : line_base + kNdsScanlineCycles;
+    // As for the RTC below: keep the raster deadline while the timestamp stays
+    // between where it was derived and the deadline.
+    static uint64_t lcd_from = 1u, lcd = 0u;
+    if (g_sys_timestamp < lcd_from || g_sys_timestamp >= lcd) {
+        const uint64_t line_base = (g_sys_timestamp / kNdsScanlineCycles) * kNdsScanlineCycles;
+        lcd = (g_sys_timestamp - line_base < kNdsHblankStartCycle)
+            ? line_base + kNdsHblankStartCycle
+            : line_base + kNdsScanlineCycles;
+        lcd_from = g_sys_timestamp;
+    }
 
     const uint64_t spu = (g_sys_timestamp / 1024u + 1u) * 1024u;
 

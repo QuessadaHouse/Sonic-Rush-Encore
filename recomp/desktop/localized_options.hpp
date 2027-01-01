@@ -135,6 +135,50 @@ inline const wchar_t* locale_text(int lang,int key) {
       {L"HARDWARE",L"MATÉRIEL",L"HARDWARE",L"HARDWARE",L"HARDWARE",L"ハードウェア",L"HARDWARE"},
       {L"SOFTWARE",L"LOGICIEL",L"SOFTWARE",L"SOFTWARE",L"SOFTWARE",L"ソフトウェア",L"SOFTWARE"},
       {L"SOFTWARE MAY HELP SLOW GPUS",L"LOGICIEL: PEUT AIDER UN GPU LENT",L"SOFTWARE KANN LANGSAMEN GPUS HELFEN",L"SOFTWARE PUÒ AIDARE LE GPU LENTE",L"SOFTWARE PUEDE AYUDAR A GPU LENTAS",L"低速なGPUではソフトウェアも有効",L"SOFTWARE PODE AJUDAR GPUS LENTAS"},
+      {L"REIMPORT JAPANESE ROM FOR TITLE",L"R\u00c9IMPORTER ROM JP POUR TITRE",L"JP-ROM F\u00dcR TITEL NEU IMPORTIEREN",L"REIMPORTA ROM JP PER IL TITOLO",L"REIMPORTAR ROM JP PARA T\u00cdTULO",L"\u30bf\u30a4\u30c8\u30eb\u97f3\u58f0\u306fJP ROM\u3092\u518d\u30a4\u30f3\u30dd\u30fc\u30c8",L"REIMPORTE ROM JP PARA O T\u00cdTULO"},
+      {L"QoL",L"CONFORT",L"KOMFORT",L"COMODITÀ",L"CONFORT",L"便利機能",L"QUAL. VIDA"},
+      {L"SUPER FORMS",L"SUPER FORMES",L"SUPERFORMEN",L"SUPER FORME",L"SUPER FORMAS",L"スーパー化",L"SUPER FORMAS"},
+      {L"RETRY SPECIAL",L"REJOUER SPÉC.",L"SPEZIAL NEU",L"RIPROVA SPEC.",L"REPETIR ESPEC.",L"スペシャル再挑戦",L"REPETIR ESPECIAL"},
+      {L"OFF",L"NON",L"AUS",L"NO",L"NO",L"オフ",L"NÃO"},
+      {L"ON",L"OUI",L"AN",L"SÌ",L"SÍ",L"オン",L"SIM"},
+      {L"APPLY",L"APPLIQUER",L"ÜBERNEHMEN",L"APPLICA",L"APLICAR",L"適用",L"APLICAR"},
+      {L"OPEN",L"OUVRIR",L"ÖFFNEN",L"APRI",L"ABRIR",L"開く",L"ABRIR"},
+      {L"QUALITY OF LIFE",L"QUALITÉ DE VIE",L"KOMFORT",L"QUALITÀ DELLA VITA",L"CALIDAD DE VIDA",L"便利機能",L"QUALIDADE DE VIDA"},
+      {L"OPEN OPTIONAL IMPROVEMENTS",L"OUVRIR LES AMÉLIORATIONS",L"OPTIONALE VERBESSERUNGEN",L"APRI MIGLIORAMENTI OPZIONALI",L"ABRIR MEJORAS OPCIONALES",L"追加機能の設定",L"ABRIR MELHORIAS OPCIONAIS"},
+      {L"AVAILABLE AFTER EXTRA ZONE",L"APRÈS LA ZONE EXTRA",L"NACH DER EXTRA-ZONE",L"DOPO LA ZONA EXTRA",L"TRAS LA ZONA EXTRA",L"EXTRAクリア後に使用可能",L"DISPONÍVEL APÓS A ZONA EXTRA"},
+      {L"RETRY A FAILED SPECIAL STAGE",L"RELANCER UN STAGE SPÉCIAL",L"SPECIAL STAGE NEU VERSUCHEN",L"RIPROVA UNO SPECIAL STAGE",L"REINTENTAR SPECIAL STAGE",L"スペシャルステージ再挑戦",L"REPETIR ESPECIAL SE FALHAR"},
+      {L"A SAVE / B CANCEL",L"A VALIDER / B ANNULER",L"A SPEICHERN / B ABBRUCH",L"A SALVA / B ANNULLA",L"A GUARDAR / B CANCELAR",L"A 保存 / B キャンセル",L"A SALVAR / B CANCELAR"},
+      {L"A",L"A",L"A",L"A",L"A",L"A",L"A"},
+      {L"AIR BOOST",L"BOOST AÉRIEN",L"LUFTBOOST",L"BOOST AEREO",L"TURBO AÉREO",L"空中ブースト",L"BOOST AÉREO"},
+      {L"ONE AIR BOOST PER JUMP",L"UN BOOST AÉRIEN PAR SAUT",L"EIN LUFTBOOST PRO SPRUNG",L"UN BOOST AEREO PER SALTO",L"UN TURBO AÉREO POR SALTO",L"ジャンプ中に一度だけ使える",L"UM BOOST AÉREO POR SALTO"},
+      {L"TWO-DIGIT LIVES",L"VIES À 2 CHIFFRES",L"LEBEN 2-STELLIG",L"VITE A 2 CIFRE",L"VIDAS DE 2 CIFRAS",L"残機の2桁表示",L"VIDAS EM 2 DÍGITOS"},
+      {L"SHOW LIVES UP TO 99",L"JUSQU'À 99 VIES",L"BIS ZU 99 LEBEN ANZEIGEN",L"MOSTRA FINO A 99 VITE",L"MOSTRAR HASTA 99 VIDAS",L"残機を99まで表示",L"MOSTRAR ATÉ 99 VIDAS"},
+      {L"STOMP",L"PIQU\u00c9",L"STAMPFER",L"SCHIANTO",L"GOLPE",L"\u30b9\u30c8\u30f3\u30d7",L"STOMP"},
+      {L"HOMING ATTACK",L"ATTAQUE T\u00c9L\u00c9G.",L"ZIELANGRIFF",L"ATTACCO MIRATO",L"ATAQUE GUIADO",L"\u30db\u30fc\u30df\u30f3\u30b0",L"HOMING ATTACK"},
+      {L"ORIGINAL",L"ORIGINAL",L"ORIGINAL",L"ORIGINALE",L"ORIGINAL",L"\u30aa\u30ea\u30b8\u30ca\u30eb",L"ORIGINAL"},
+      {L"RUSH",L"RUSH",L"RUSH",L"RUSH",L"RUSH",L"\u30e9\u30c3\u30b7\u30e5",L"RUSH"},
+      {L"ENHANCED",L"AM\u00c9LIOR\u00c9",L"ERWEITERT",L"AVANZATO",L"MEJORADO",L"\u5f37\u5316",L"APRIMORADO"},
+      {L"SUPER FLIGHT",L"VOL SUPER",L"SUPERFLUG",L"VOLO SUPER",L"VUELO SUPER",L"\u30b9\u30fc\u30d1\u30fc\u98db\u884c",L"VOO SUPER"},
+      {L"RESTART ACT",L"REJOUER ACTE",L"AKT NEU STARTEN",L"RIAVVIA ATTO",L"REINICIAR ACTO",L"\u30a2\u30af\u30c8\u518d\u958b",L"REINICIAR ATO"},
+      {L"RESTART SPECIAL",L"REJOUER SP\u00c9C.",L"SPEZIAL NEU",L"RIAVVIA SPEC.",L"REINICIAR ESPEC.",L"\u30b9\u30da\u30b7\u30e3\u30eb\u518d\u958b",L"REINICIAR ESPECIAL"},
+      {L"ONE STOMP PER JUMP",L"UN PIQU\u00c9 PAR SAUT",L"EIN STAMPFER PRO SPRUNG",L"UNO SCHIANTO PER SALTO",L"UN GOLPE POR SALTO",L"\u30b8\u30e3\u30f3\u30d7\u4e2d\u306b\u4e00\u5ea6\u30b9\u30c8\u30f3\u30d7",L"UM STOMP POR SALTO"},
+      {L"CHOOSE HOMING STYLE",L"CHOISIR L'ATTAQUE",L"ZIELANGRIFF W\u00c4HLEN",L"SCEGLI ATTACCO MIRATO",L"ELIGE TIPO DE ATAQUE",L"\u30db\u30fc\u30df\u30f3\u30b0\u306e\u7a2e\u985e",L"ESCOLHA O HOMING"},
+      {L"SUPER FORM FLIGHT",L"VOL EN FORME SUPER",L"FLUG IN SUPERFORM",L"VOLO IN FORMA SUPER",L"VUELO EN FORMA SUPER",L"\u30b9\u30fc\u30d1\u30fc\u5f62\u614b\u306e\u98db\u884c",L"VOO NA FORMA SUPER"},
+      {L"RESTART ACT FROM PAUSE",L"REJOUER ACTE EN PAUSE",L"AKT IM PAUSENMEN\u00dc NEU",L"RIAVVIA ATTO IN PAUSA",L"REINICIA ACTO EN PAUSA",L"\u30dd\u30fc\u30ba\u304b\u3089\u30a2\u30af\u30c8\u518d\u958b",L"REINICIE ATO NA PAUSA"},
+      {L"RESTART SPECIAL FROM PAUSE",L"REJOUER SP\u00c9C. EN PAUSE",L"SPEZIAL IM PAUSENMEN\u00dc NEU",L"RIAVVIA SPEC. IN PAUSA",L"REINICIA ESPEC. EN PAUSA",L"\u30dd\u30fc\u30ba\u304b\u3089\u30b9\u30da\u30b7\u30e3\u30eb\u518d\u958b",L"REINICIE ESPECIAL NA PAUSA"},
+      {L"3D RESOLUTION",L"RÉSOL. 3D",L"3D-AUFLÖSUNG",L"RISOLUZ. 3D",L"RESOLUC. 3D",L"3D解像度",L"RESOLUÇÃO 3D"},
+      {L"1X: ORIGINAL LOOK - LIGHTEST",L"1X: ASPECT D'ORIGINE - LE PLUS LÉGER",L"1X: ORIGINAL - AM SCHNELLSTEN",L"1X: ORIGINALE - IL PIÙ LEGGERO",L"1X: ORIGINAL - EL MÁS LIGERO",L"1X: オリジナル・最も軽い",L"1X: VISUAL ORIGINAL - O MAIS LEVE"},
+      {L"2X: SHARPER 3D",L"2X: 3D PLUS NET",L"2X: SCHÄRFERES 3D",L"2X: 3D PIÙ NITIDO",L"2X: 3D MÁS NÍTIDO",L"2X: 3Dがよりきれい",L"2X: 3D MAIS NÍTIDO"},
+      {L"3X: BEAUTIFUL 3D - HEAVIER",L"3X: TRÈS BEAU - PLUS LOURD",L"3X: SEHR SCHÖN - LANGSAMER",L"3X: MOLTO BELLO - PIÙ PESANTE",L"3X: MUY BONITO - MÁS PESADO",L"3X: とてもきれい・重め",L"3X: BONITO - MAS PESA MAIS"},
+      {L"4X: SHARPEST 3D - HEAVIEST",L"4X: LE PLUS NET - LE PLUS LOURD",L"4X: AM SCHÄRFSTEN - AM LANGSAMSTEN",L"4X: IL PIÙ NITIDO E PESANTE",L"4X: EL MÁS NÍTIDO Y PESADO",L"4X: 最もきれい・最も重い",L"4X: O MAIS NÍTIDO E PESADO"},
+      {L"NEEDS THE HARDWARE 3D RENDERER",L"NÉCESSITE LE RENDU 3D MATÉRIEL",L"BENÖTIGT 3D-RENDERER: HARDWARE",L"RICHIEDE RENDER 3D: HARDWARE",L"REQUIERE RENDER 3D: HARDWARE",L"3D描画をハードウェアに設定",L"USE O RENDER 3D EM HARDWARE"},
+      {L"LOW SPEC",L"MODE LÉGER",L"SPARMODUS",L"MODO LEGGERO",L"MODO LIGERO",L"\u8efd\u91cf\u30e2\u30fc\u30c9",L"MODO LEVE"},
+      {L"KEEP GAME SPEED ON SLOW PCS",L"GARDE LA VITESSE DU JEU",L"SPIELTEMPO BEI LANGSAMEN PCS",L"MANTIENE LA VELOCITÀ DEL GIOCO",L"MANTIENE LA VELOCIDAD",L"\u4f4e\u30b9\u30da\u30c3\u30afPC\u3067\u901f\u5ea6\u3092\u7dad\u6301",L"MANTÉM A VELOCIDADE DO JOGO"},
+      {L"LOW SPEC: USE 1X FOR FRAME SKIP",L"MODE LÉGER: UTILISER 1X",L"SPARMODUS: 1X VERWENDEN",L"MODO LEGGERO: USA 1X",L"MODO LIGERO: USA 1X",L"\u8efd\u91cf\u30e2\u30fc\u30c9: 1X\u3092\u4f7f\u7528",L"MODO LEVE: USE 1X"},
+      {L"AUTO DETECT",L"DÉTECTION AUTO",L"AUTOM. TEST",L"RILEVA AUTO",L"DETECTAR AUTO",L"\u81ea\u52d5\u691c\u6e2c",L"DETECTAR AUTO"},
+      {L"TEST",L"TEST",L"TEST",L"TEST",L"PRUEBA",L"\u30c6\u30b9\u30c8",L"TESTAR"},
+      {L"A: TEST BEST GRAPHICS SETTINGS",L"A: TESTER LES RÉGLAGES",L"A: BESTE GRAFIK EINSTELLEN",L"A: TESTA GRAFICA",L"A: PROBAR AJUSTES GRÁFICOS",L"A: \u6700\u9069\u8a2d\u5b9a\u3092\u30c6\u30b9\u30c8",L"A: TESTAR MELHORES GRÁFICOS"},
+      {L"OPEN VIA ENCORE LAUNCHER",L"OUVRIR VIA LE LANCEUR ENCORE",L"ENCORE-LAUNCHER VERWENDEN",L"USA IL LAUNCHER ENCORE",L"ABRIR CON EL LAUNCHER ENCORE",L"ENCORE\u30e9\u30f3\u30c1\u30e3\u30fc\u304b\u3089\u958b\u304f",L"ABRA PELO LAUNCHER ENCORE"},
     };return t[key][lang];
 }
 inline void paint_locale_mask(uint32_t* row,const LocalizedMask& m,int x,int y,uint32_t ink,uint32_t edge) {
@@ -161,6 +205,24 @@ inline const wchar_t* soundtrack_dialog(int lang) {
 }
 inline const wchar_t* renderer_dialog(int lang) {
     static constexpr const wchar_t* prompt[]={L"Apply 3D renderer and restart to the title? Your save will be kept.",L"Appliquer le rendu 3D et revenir au titre ? La sauvegarde sera conservée.",L"3D-Renderer übernehmen und neu starten? Der Spielstand bleibt erhalten.",L"Applicare il render 3D e tornare al titolo? Il salvataggio sarà conservato.",L"¿Aplicar el render 3D y reiniciar? Se conservará la partida.",L"3D描画の設定を適用してタイトルに戻りますか？セーブは保持されます。",L"Aplicar o render 3D e voltar ao título? Seu save será preservado."};
+    return prompt[lang];
+}
+inline const wchar_t* safe_graphics_dialog(int lang) {
+    static constexpr const wchar_t* prompt[]={L"The game did not finish opening last time.\n\nUse safe graphics settings? (Software 3D, 1x, Direct3D 11, window)\nYour save will be kept. You can change them later in Options > Display.",
+        L"Le jeu ne s'est pas ouvert correctement la dernière fois.\n\nUtiliser des réglages graphiques sûrs ? (3D logicielle, 1x, Direct3D 11, fenêtre)\nLa sauvegarde sera conservée. Modifiable ensuite dans Options.",
+        L"Das Spiel wurde beim letzten Mal nicht vollständig gestartet.\n\nSichere Grafikeinstellungen verwenden? (Software-3D, 1x, Direct3D 11, Fenster)\nDer Spielstand bleibt erhalten. Später in den Optionen änderbar.",
+        L"L'ultima volta il gioco non si è aperto completamente.\n\nUsare impostazioni grafiche sicure? (3D software, 1x, Direct3D 11, finestra)\nIl salvataggio sarà conservato. Modificabili poi nelle Opzioni.",
+        L"La última vez el juego no terminó de abrirse.\n\n¿Usar ajustes gráficos seguros? (3D por software, 1x, Direct3D 11, ventana)\nSe conservará la partida. Podrás cambiarlos en Opciones.",
+        L"\u524d\u56de\u30b2\u30fc\u30e0\u304c\u6b63\u5e38\u306b\u8d77\u52d5\u3057\u307e\u305b\u3093\u3067\u3057\u305f\u3002\n\n\u5b89\u5168\u306a\u30b0\u30e9\u30d5\u30a3\u30c3\u30af\u8a2d\u5b9a\u3092\u4f7f\u7528\u3057\u307e\u3059\u304b\uff1f\n\u30bb\u30fc\u30d6\u306f\u4fdd\u6301\u3055\u308c\u307e\u3059\u3002",
+        L"O jogo não terminou de abrir da última vez.\n\nUsar configurações gráficas seguras? (3D por software, 1x, Direct3D 11, janela)\nSeu save será preservado. Dá para mudar depois em Opções > Vídeo."};
+    return prompt[lang];
+}
+inline const wchar_t* detect_dialog(int lang) {
+    static constexpr const wchar_t* prompt[]={L"Run a silent graphics test? Return to the title when finished. Your save will be kept.",L"Lancer un test graphique silencieux ? Retour au titre ensuite. Sauvegarde conservée.",L"Stillen Grafiktest starten? Danach zurück zum Titel. Spielstand bleibt erhalten.",L"Avviare un test grafico silenzioso? Poi torna al titolo. Salvataggio conservato.",L"¿Ejecutar una prueba gráfica silenciosa? Volverás al título. Se conservará la partida.",L"\u7121\u97f3\u3067\u30b0\u30e9\u30d5\u30a3\u30c3\u30af\u30c6\u30b9\u30c8\u3092\u5b9f\u884c\u3057\u307e\u3059\u304b\uff1f\u7d42\u4e86\u5f8c\u30bf\u30a4\u30c8\u30eb\u3078\u623b\u308a\u3001\u30bb\u30fc\u30d6\u306f\u4fdd\u6301\u3055\u308c\u307e\u3059\u3002",L"Executar teste gráfico silencioso? O jogo voltará ao título ao terminar. Seu save será preservado."};
+    return prompt[lang];
+}
+inline const wchar_t* lowspec_dialog(int lang) {
+    static constexpr const wchar_t* prompt[]={L"Apply Low Spec and restart to the title? Your save will be kept.",L"Appliquer le mode léger et revenir au titre ? La sauvegarde sera conservée.",L"Sparmodus übernehmen und neu starten? Der Spielstand bleibt erhalten.",L"Applicare il modo leggero e tornare al titolo? Il salvataggio sarà conservato.",L"¿Aplicar modo ligero y reiniciar? Se conservará la partida.",L"\u8efd\u91cf\u30e2\u30fc\u30c9\u3092\u9069\u7528\u3057\u3066\u30bf\u30a4\u30c8\u30eb\u3078\u623b\u308a\u307e\u3059\u304b\uff1f\u30bb\u30fc\u30d6\u306f\u4fdd\u6301\u3055\u308c\u307e\u3059\u3002",L"Aplicar o modo leve e voltar ao título? Seu save será preservado."};
     return prompt[lang];
 }
 inline const wchar_t* locale_dialog(int lang,bool saved) {

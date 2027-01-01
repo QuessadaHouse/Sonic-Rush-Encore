@@ -1,5 +1,6 @@
 // GPL-3.0-or-later; see ComputeHost.h and THIRD_PARTY_ATTRIBUTION.md.
 #include "ComputeHost.h"
+#include "GPU3D_Compute.h"
 
 #include <chrono>
 #include <cstdio>
@@ -678,6 +679,7 @@ void release_host_objects()
     if (g_context && g_window) {
         sdl_make_current(g_window, g_context);
         stop_presenter();
+        melonDS::ComputeRenderer::DropProgramCache();
     }
     if (g_context) nds_texture_upscale_shutdown();
     if (g_context) sdl_destroy_context(g_context);

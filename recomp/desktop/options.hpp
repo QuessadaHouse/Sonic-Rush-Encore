@@ -1,11 +1,15 @@
 #pragma once
 #include "localized_options.hpp"
 #include "input_mapping.hpp"
+#include "qol_settings.hpp"
 
 namespace desktop {
 struct LanguageSetting {
-    static constexpr const char* codes[]={"en","fr","de","it","es","ja","pt-BR"};
-    static constexpr int total=7;
+    // Appended last so every earlier index, saved code and artwork strip is unchanged.
+    static constexpr const char* codes[]={"en","fr","de","it","es","ja","pt-BR","en-jp"};
+    static constexpr int total=8,packaged=7,Portuguese=6,JapaneseScript=7;
+    // The Japanese script is English everywhere except in what the characters say.
+    static constexpr int ui(int index) { return index==JapaneseScript?0:index; }
     static int read() {
         auto f=fopen("language.cfg","r"); if(!f) return 0;
         char code[16]{}; int n=fscanf(f,"%15s",code); fclose(f);
@@ -43,6 +47,20 @@ struct VoiceSetting {
         return fclose(f)==0&&n>0&&MoveFileExA("voice.cfg.tmp","voice.cfg",MOVEFILE_REPLACE_EXISTING);
     }
 };
+// How many samples the hardware renderer takes per DS pixel along each axis.
+// Purely visual: 1 is the original picture and stays the default.
+struct Resolution3DSetting {
+    static int read() {
+        auto f=fopen("resolution3d.cfg","r");if(!f)return 1;
+        int n=1;const bool ok=fscanf(f,"%dx",&n)==1;fclose(f);
+        return ok && n>=1 && n<=4?n:1;
+    }
+    static bool write(int n) {
+        auto f=fopen("resolution3d.cfg.tmp","w");if(!f)return false;
+        const int bytes=fprintf(f,"%dx\n",n);
+        return fclose(f)==0 && bytes>0 && MoveFileExA("resolution3d.cfg.tmp","resolution3d.cfg",MOVEFILE_REPLACE_EXISTING);
+    }
+};
 // The guest's polygon layer: OpenGL 4.3 compute (hardware) or the threaded CPU
 // rasterizer (software). Anything but an explicit "software" keeps hardware.
 struct Renderer3DSetting {
@@ -57,31 +75,60 @@ struct Renderer3DSetting {
         return fclose(f)==0 && n>0 && MoveFileExA("renderer3d.cfg.tmp","renderer3d.cfg",MOVEFILE_REPLACE_EXISTING);
     }
 };
+struct QoLSetting {
+    static QoLPreferences read(QoLFeatures features=verifiedQoLFeatures) {
+        QoLPreferences value{};char data[64]{};
+        FILE* f=fopen("qol.cfg","rb");if(!f)return value;
+        const size_t n=fread(data,1,sizeof(data),f);
+        const bool ok=!ferror(f) && n<sizeof(data) && fgetc(f)==EOF;fclose(f);
+        if(ok)parseQoL(std::string_view(data,n),value,features);
+        return value;
+    }
+    static bool write(const QoLPreferences& value,QoLFeatures features=verifiedQoLFeatures) {
+        // Only confirmed Air Boost is persisted; unproven movement flags stay OFF.
+        if(!(value==gateQoL(value,features)))return false;
+        FILE* f=fopen("qol.cfg.tmp","wb");if(!f)return false;
+        const int n=fprintf(f,"v3 %d %d %d %d %d %d %d %d %d\n",int(value.superForms),int(value.retrySpecial),int(value.stomp),int(value.airBoost),int(value.homing),int(value.twoDigitLives),int(value.superHover),int(value.restartAct),int(value.restartSpecial));
+        const bool closed=fclose(f)==0;
+        return n>0&&closed&&MoveFileExA("qol.cfg.tmp","qol.cfg",MOVEFILE_REPLACE_EXISTING);
+    }
+};
+struct LowSpecSetting {
+    static bool read() {auto f=fopen("low-spec.cfg","r");if(!f)return false; char v[8]{};const bool on=fscanf(f,"%7s",v)==1&&!strcmp(v,"on");fclose(f);return on;}
+    static bool write(bool on) {auto f=fopen("low-spec.cfg.tmp","w");if(!f)return false;const int n=fprintf(f,"%s\n",on?"on":"off");return fclose(f)==0&&n>0&&MoveFileExA("low-spec.cfg.tmp","low-spec.cfg",MOVEFILE_REPLACE_EXISTING);}
+};
 struct Options {
-    enum { LCD, Camera, Zoom, BossZoom, Volume, Stick, Reticle, Language, Soundtrack, Voice, Controls, Resolution, Backend, Mode, VSync, Buffer, Renderer3D, Count };
+    enum { LCD, Camera, Zoom, BossZoom, Volume, Stick, Reticle, Language, Soundtrack, Voice, Controls, QoL, Resolution, Backend, Mode, VSync, Buffer, Renderer3D, Resolution3D, LowSpec, DetectSettings, Count };
     static constexpr int modes[][2]={
 #include "resolutions.inc"
     };
     static constexpr int resolutions=sizeof(modes)/sizeof(modes[0]);
-    static constexpr int counts[]={7,3,5,5,6,3,2,7,2,2,1,resolutions,3,3,2,2,2};
+    static constexpr int counts[]={7,3,5,5,6,3,2,7,2,2,1,1,resolutions,3,3,2,2,2,4,2,1};
     static constexpr const char* drivers[]={"D3D11","direct3d12","vulkan"};
     enum { Windowed, Borderless, Fullscreen };
     static constexpr int displayBar=resolutions+3+3+2+2;
     static constexpr int desktopSizeBar=displayBar+1, desktopBars=desktopSizeBar+1;
     bool displayPage=false, consumeBack=false,controlsApply=false;
+    bool qolPage=false,qolSuperAvailable=false; QoLFeatures qolFeatures=verifiedQoLFeatures;
+    QoLDraft qol{QoLSetting::read()};
+    int qolSteps[QoLDraft::Count]{};
     int volume=5,stick=0,reticle=0;
-    int language=LanguageSetting::read(),activeLanguage=language; bool languageApply=false;
+    int language=LanguageSetting::read(),activeSetting=language,activeLanguage=LanguageSetting::ui(language); bool languageApply=false;
     bool soundtrackHD=SoundtrackSetting::read(),activeSoundtrackHD=soundtrackHD,soundtrackAvailable=false,soundtrackApply=false;
-    bool voiceJP=VoiceSetting::read(),activeVoiceJP=voiceJP,voiceAvailable=false,voiceApply=false;
+    bool voiceJP=VoiceSetting::read(),activeVoiceJP=voiceJP,voiceAvailable=false,voiceTitleReady=false,voiceApply=false;
     bool software3D=Renderer3DSetting::read(),activeSoftware3D=software3D,rendererApply=false;
+    int resolution3D=Resolution3DSetting::read();
+    bool lowSpecPreference=LowSpecSetting::read(),activeLowSpec=lowSpecPreference,lowSpecApply=false;
+    bool detectAvailable=false,detectApply=false;
     static constexpr int commonBars=7+3+5+5+6+3+2;
+    static constexpr const char* resolution3DHelp[]={"3D AT 1X","3D AT 2X","3D AT 3X","3D AT 4X"};
     int resolution=3,backend=0,mode=Windowed;
     bool vsync=false,triple=false;
     int cursor=0,age=0,previous=0,notice=0;
     int steps[Count]{};
     int reveal=32;
     bool selected=false,visible=false,ready=false;
-    std::vector<uint32_t> canvas,android,desktop,languageBars,soundtrackBars,voiceBars,controlsBars,rendererBars;
+    std::vector<uint32_t> canvas,android,desktop,languageBars,soundtrackBars,voiceBars,controlsBars,rendererBars,resolution3DBars,lowSpecBars,detectBars,qolCategoryBars,qolBars;
     unsigned char font[35*8]{}; std::map<std::string,LocalizedMask> tagMasks;
     static constexpr int height=288,barSize=200*22;
     int columns=0;
@@ -137,8 +184,20 @@ struct Options {
             return ok;
         };
         ready=load("lcd-font.bin",android,commonBars,true) &&
-              load("desktop-bars.bin",desktop,desktopBars,false) && load("language-bars.bin",languageBars,LanguageSetting::total,false);
+              load("desktop-bars.bin",desktop,desktopBars,false) && load("language-bars.bin",languageBars,LanguageSetting::packaged,false);
         if(ready) {
+            // The packaged strip holds seven languages per state; add the eighth to each.
+            for(int active=1;active>=0;--active) {
+                const auto* clean=desktop.data()+(active*desktopBars+resolutions+6)*barSize;
+                std::vector<uint32_t> bar(clean,clean+barSize);
+                localize_bar(bar.data(),activeLanguage,7,L"ENGLISH (JP)",active,true,clean);
+                const auto first=languageBars.begin()+active*LanguageSetting::packaged*barSize;
+                // English keeps the original artwork's caption, like its other seven bars.
+                if(activeLanguage==0) for(int y=0;y<22;y++) std::copy_n(first+y*200,102,bar.begin()+y*200);
+                languageBars.insert(first+LanguageSetting::packaged*barSize,bar.begin(),bar.end());
+            }
+            tagMasks["JAPANESE SCRIPT CREDIT"]=localized_mask(L"TRANSLATED FROM JAPANESE BY WINDII GAYLORD",280,9);
+            tagMasks["APPLY JAPANESE SCRIPT"]=localized_mask(L"ENGLISH (JAPANESE SCRIPT) - A TO APPLY",280,9);
             controlsBars.resize(2*barSize);
             for(int active=0;active<2;active++){
                 const auto* clean=desktop.data()+(active*desktopBars+resolutions+6)*barSize;
@@ -149,12 +208,56 @@ struct Options {
                 auto cap=localized_mask(controlText(activeLanguage,0),60,9);
                 paint_locale_mask(dst,cap,8,6,active?0xfff8f8f8:0xffb8d0d8,active?0xff000040:0xff307068);
             }
+            qolCategoryBars.resize(2*barSize);qolBars.resize(40*barSize);
+            for(int active=0;active<2;++active) {
+                const auto* clean=desktop.data()+(active*desktopBars+resolutions+6)*barSize;
+                auto make=[&](uint32_t* dst,int label,int value) {
+                    std::copy_n(clean,barSize,dst);
+                    localize_bar(dst,activeLanguage,label,locale_text(activeLanguage,value),active,true,clean);
+                };
+                make(qolCategoryBars.data()+active*barSize,63,69);
+                for(int v=0;v<2;++v) {
+                    make(qolBars.data()+(active*20+v)*barSize,64,66+v);
+                    make(qolBars.data()+(active*20+2+v)*barSize,65,66+v);
+                    make(qolBars.data()+(active*20+4+v)*barSize,76,66+v);
+                    make(qolBars.data()+(active*20+6+v)*barSize,78,66+v);
+                    make(qolBars.data()+(active*20+8+v)*barSize,80,66+v);
+                    make(qolBars.data()+(active*20+13+v)*barSize,85,66+v);
+                    make(qolBars.data()+(active*20+15+v)*barSize,86,66+v);
+                    make(qolBars.data()+(active*20+17+v)*barSize,87,66+v);
+                }
+                for(int v=0;v<3;++v)make(qolBars.data()+(active*20+10+v)*barSize,81,82+v);
+                make(qolBars.data()+(active*20+19)*barSize,68,75);
+            }
+            tagMasks["QUALITY OF LIFE"]=localized_mask(locale_text(activeLanguage,70),280,9);
+            tagMasks["OPEN OPTIONAL IMPROVEMENTS"]=localized_mask(locale_text(activeLanguage,71),280,9);
+            tagMasks["AVAILABLE AFTER EXTRA ZONE"]=localized_mask(locale_text(activeLanguage,72),280,9);
+            tagMasks["RETRY A FAILED SPECIAL STAGE"]=localized_mask(locale_text(activeLanguage,73),280,9);
+            tagMasks["A SAVE / B CANCEL"]=localized_mask(locale_text(activeLanguage,74),280,9);
+            tagMasks["ONE AIR BOOST PER JUMP"]=localized_mask(locale_text(activeLanguage,77),280,9);
+            tagMasks["SHOW LIVES UP TO 99"]=localized_mask(locale_text(activeLanguage,79),280,9);
+            tagMasks["ONE STOMP PER JUMP"]=localized_mask(locale_text(activeLanguage,88),280,9);
+            tagMasks["CHOOSE HOMING STYLE"]=localized_mask(locale_text(activeLanguage,89),280,9);
+            tagMasks["SUPER FORM FLIGHT"]=localized_mask(locale_text(activeLanguage,90),280,9);
+            tagMasks["RESTART ACT FROM PAUSE"]=localized_mask(locale_text(activeLanguage,91),280,9);
+            tagMasks["RESTART SPECIAL FROM PAUSE"]=localized_mask(locale_text(activeLanguage,92),280,9);
+            tagMasks["CANNOT SAVE SETTINGS"]=localized_mask(locale_text(activeLanguage,44),280,9);
             tagMasks["CONFIGURE CONTROLS"]=localized_mask(controlText(activeLanguage,1),280,9);
             soundtrackBars.resize(4*barSize);
             voiceBars.resize(4*barSize);
             rendererBars.resize(4*barSize);
+            resolution3DBars.resize(8*barSize);
+            lowSpecBars.resize(4*barSize);detectBars.resize(2*barSize);
             for(int active=0;active<2;++active) {
                 const auto* clean=desktop.data()+(active*desktopBars+resolutions+6)*barSize;
+                auto* detect=detectBars.data()+active*barSize;std::copy_n(clean,barSize,detect);
+                localize_bar(detect,activeLanguage,102,locale_text(activeLanguage,103),active,true,clean);
+                for(int v=0;v<4;++v) {
+                    static constexpr const wchar_t* names[]={L"1X",L"2X",L"3X",L"4X"};
+                    auto* dst=resolution3DBars.data()+(active*4+v)*barSize;
+                    std::copy_n(clean,barSize,dst);
+                    localize_bar(dst,activeLanguage,93,names[v],active,true,clean);
+                }
                 for(int v=0;v<2;++v){auto* dst=soundtrackBars.data()+(active*2+v)*barSize;
                     std::copy_n(clean,barSize,dst);
                     localize_bar(dst,activeLanguage,47,locale_text(activeLanguage,48+v),active,true,clean);
@@ -164,11 +267,21 @@ struct Options {
                     auto* renderer=rendererBars.data()+(active*2+v)*barSize;
                     std::copy_n(clean,barSize,renderer);
                     localize_bar(renderer,activeLanguage,58,locale_text(activeLanguage,59+v),active,true,clean);
+                    auto* low=lowSpecBars.data()+(active*2+v)*barSize;
+                    std::copy_n(clean,barSize,low);
+                    localize_bar(low,activeLanguage,99,locale_text(activeLanguage,66+v),active,true,clean);
                 }
             }
             tagMasks["ENGLISH OR JAPANESE VOICES"]=localized_mask(locale_text(activeLanguage,56),280,9);
             tagMasks["IMPORT JAPANESE ROM FIRST"]=localized_mask(locale_text(activeLanguage,57),280,9);
+            tagMasks["REIMPORT JAPANESE ROM FOR TITLE"]=localized_mask(locale_text(activeLanguage,62),280,9);
             tagMasks["SOFTWARE MAY HELP SLOW GPUS"]=localized_mask(locale_text(activeLanguage,61),280,9);
+            for(int v=0;v<4;++v) tagMasks[resolution3DHelp[v]]=localized_mask(locale_text(activeLanguage,94+v),280,9);
+            tagMasks["NEEDS HARDWARE RENDERER"]=localized_mask(locale_text(activeLanguage,98),280,9);
+            tagMasks["KEEP GAME SPEED ON SLOW PCS"]=localized_mask(locale_text(activeLanguage,100),280,9);
+            tagMasks["LOW SPEC: USE 1X FOR FRAME SKIP"]=localized_mask(locale_text(activeLanguage,101),280,9);
+            tagMasks["A: TEST BEST GRAPHICS SETTINGS"]=localized_mask(locale_text(activeLanguage,104),280,9);
+            tagMasks["OPEN VIA ENCORE LAUNCHER"]=localized_mask(locale_text(activeLanguage,105),280,9);
             tagMasks["ORIGINAL OR CD AUDIO"]=localized_mask(locale_text(activeLanguage,50),280,9);
             tagMasks["CD AUDIO PACK NOT AVAILABLE"]=localized_mask(locale_text(activeLanguage,51),280,9);
             tagMasks["A TO APPLY AND RESTART"]=localized_mask(locale_text(activeLanguage,52),280,9);
@@ -196,7 +309,7 @@ struct Options {
                     else if(v==desktopSizeBar){cap=8;key=27;}
                     localize_bar(desktop.data()+(active*desktopBars+v)*barSize,lang,cap,key<0?nullptr:locale_text(lang,key),active,true,cleanDesktop.data());
                 }
-                for(int v=0;v<LanguageSetting::total;v++)
+                for(int v=0;v<LanguageSetting::packaged;v++)
                     localize_bar(languageBars.data()+(active*LanguageSetting::total+v)*barSize,lang,7,names[v],active,true,cleanDesktop.data());
             }
             static constexpr const char* keys[]={"DISPLAY","OPTIONS","CHANGE THE LCD GRID","CHANGE CAMERA FRAMING","SHOW MORE OR LESS TERRAIN","SHOW MORE OF THE BOSS ARENA","SET THE GAME VOLUME","SET THE ANALOG STICK DEAD ZONE","MARK HOMING ATTACK TARGETS","PRESS A TO APPLY AND RESTART","FULLSCREEN USES DESKTOP SIZE","CHANGE WINDOW SIZE","CHANGE GRAPHICS BACKEND","CHANGE WINDOW MODE","SYNC TO THE MONITOR","TRIPLE CAN ADD INPUT DELAY","OPEN DISPLAY SETTINGS","CANNOT SAVE SETTINGS","MODE UNAVAILABLE","DISPLAY SETTING UNAVAILABLE"};
@@ -246,15 +359,39 @@ struct Options {
         previous=keys;
         if(!visible) { age=0; return keys; }
         if(!(keys&2)) consumeBack=false;
+        if(qolPage && (pressed&2)) {
+            qol.cancel();qolPage=false;consumeBack=true;sound=1;cursor=QoL;notice=0;
+        }
         if(displayPage && (pressed&2)) {
             displayPage=false;
             consumeBack=true;
             sound=1;
             cursor=Resolution;
-            software3D=activeSoftware3D;
+            software3D=activeSoftware3D; lowSpecPreference=activeLowSpec;
             notice=0;
         }
         if(consumeBack) return keys&~(2|1|192|48);
+        if(qolPage) {
+            const int vertical=keys&192;
+            if(!vertical||(pressed&192))age=0;
+            if(vertical) {
+                const int tick=age++;
+                if(!tick || (tick>=18 && !((tick-18)%6))){
+                    qol.move(vertical&64?-1:1);sound=4;notice=0;
+                }
+                return keys&~(192|49|2);
+            }
+            if(pressed&49) {
+                if(qol.row==QoLDraft::Apply) {
+                    if(pressed&1){
+                        if(qol.active==qol.draft||QoLSetting::write(qol.draft,qolFeatures)){
+                            qol.accept();qolPage=false;cursor=QoL;notice=0;sound=0;
+                        }else warn("CANNOT SAVE SETTINGS");
+                    }
+                }else if(qol.toggle((pressed&32)?-1:1)){sound=(pressed&1)?0:4;notice=0;}
+            }
+            return keys&~(192|49|2);
+        }
         int vertical=keys&192;
         if(!vertical || (pressed&192)) age=0;
         if(vertical) {
@@ -277,6 +414,10 @@ struct Options {
             return keys|(up?64:128);
         }
         if(!selected) return keys;
+        if(!displayPage && cursor==QoL) {
+            if(pressed&49){qol.begin(qolSuperAvailable,qolFeatures);qolPage=true;notice=0;sound=0;std::fill_n(qolSteps,QoLDraft::Count,0);}
+            return keys&~49;
+        }
         if(!displayPage && cursor==Resolution) {
             if(pressed&49) { displayPage=true; sound=0; }
             return keys&~49;
@@ -290,6 +431,11 @@ struct Options {
         }
         if(!displayPage && cursor==Voice && (pressed&1)) {voiceApply=true;sound=0;return keys&~49;}
         if(displayPage && cursor==Renderer3D && (pressed&1)) {rendererApply=true;sound=0;return keys&~49;}
+        if(displayPage && cursor==LowSpec && (pressed&1)) {lowSpecApply=true;sound=0;return keys&~49;}
+        if(displayPage && cursor==DetectSettings) {
+            if(pressed&1){if(detectAvailable){detectApply=true;sound=0;}else{warn("OPEN VIA ENCORE LAUNCHER");sound=1;}}
+            return keys&~49;
+        }
         if(!displayPage && cursor==Language && (pressed&1)) {
             languageApply=true; sound=0; return keys&~49;
         }
@@ -342,8 +488,8 @@ struct Options {
     bool draw(int option,int w,int h,int lcd,int camera,int zoom,int bossZoom) {
         visible=ready && option>0;
         selected=visible && (option&1);
-        if(!selected) displayPage=false;
-        if(!visible) { language=activeLanguage; soundtrackHD=activeSoundtrackHD; voiceJP=activeVoiceJP; software3D=activeSoftware3D; cursor=0; std::fill_n(steps,Count,0); return false; }
+        if(!selected) {displayPage=false;qolPage=false;qol.cancel();}
+        if(!visible) { language=activeSetting; soundtrackHD=activeSoundtrackHD; voiceJP=activeVoiceJP; software3D=activeSoftware3D; cursor=0; std::fill_n(steps,Count,0); return false; }
         const auto* src=nds_gpu2d_framebuffer(1);
         const bool entering=option&2;
         if(entering) reveal=0;
@@ -352,9 +498,9 @@ struct Options {
         columns=std::clamp((w*height/h)&~1,320,640);
         canvas.resize(columns*height);
         int extension=std::min(96,columns-256),shift=(columns-256-extension)/2;
-        const int scroll=displayPage?guest+Resolution:selected?std::max(0,cursor-4):0;
-        const int rows=displayPage?Count-Resolution:guest+5;
-        const int pitch=displayPage?34:guest==5?24:26;
+        const int scroll=qolPage?0:displayPage?guest+Resolution:selected?std::max(0,cursor-4):0;
+        const int rows=qolPage?qol.rows():displayPage?Count-Resolution:guest+5;
+        const int pitch=qolPage?(rows>4?26:rows>3?30:34):displayPage?26:guest==5?24:26;
         const int first=(height-(rows-1)*pitch-22)/2;
         auto background=[](int y){return (144+((y-144)&31))*256;};
         for(int y=0;y<height;y++) for(int x=0;x<columns;x++) {
@@ -374,17 +520,24 @@ struct Options {
             for(int x=inset;x<10;x++)
                 canvas[(y+1)*columns-10+x]=x<inset+2?0xff000000:0xfffbfbfb;
         }
-        int values[]={lcd,camera,(zoom+4)%5,(bossZoom+4)%5,volume,stick,reticle,language,int(soundtrackHD),int(voiceJP),0,resolution,backend,mode,vsync,triple,int(software3D)};
+        int values[]={lcd,camera,(zoom+4)%5,(bossZoom+4)%5,volume,stick,reticle,language,int(soundtrackHD),int(voiceJP),0,0,resolution,backend,mode,vsync,triple,int(software3D),0,int(lowSpecPreference),0};
         constexpr int slide[]={64,61,58,57,56};
         for(int index=scroll;index<scroll+rows;index++) {
             // Only Player Data has a complete source during the unfold.
             // The last stacked scanout trails the guest task by two frames.
-            const int age=index==0 ? (entering?progress/2:12) :
+            const int age=qolPage?12:index==0 ? (entering?progress/2:12) :
                 displayPage?12:reveal-2-(index-1)*2;
             if(age<=0) continue;
             int sy=24+index*24,left=54,row=index-guest;
             const uint32_t* bar=nullptr;
-            if(row<0) {
+            if(qolPage) {
+                const int qr=qol.at(index);const bool active=qol.row==qr;
+                auto& step=qolSteps[qr];step=std::clamp(step+(active?1:-1),0,4);
+                left=slide[step];
+                int offset=qr==QoLDraft::SuperForms?int(qol.draft.superForms):qr==QoLDraft::RetrySpecial?2+int(qol.draft.retrySpecial):qr==QoLDraft::AirBoost?4+int(qol.draft.airBoost):qr==QoLDraft::TwoDigitLives?6+int(qol.draft.twoDigitLives):qr==QoLDraft::Stomp?8+int(qol.draft.stomp):qr==QoLDraft::Homing?10+int(qol.draft.homing):qr==QoLDraft::SuperHover?13+int(qol.draft.superHover):qr==QoLDraft::RestartAct?15+int(qol.draft.restartAct):qr==QoLDraft::RestartSpecial?17+int(qol.draft.restartSpecial):19;
+                if(active)offset+=20;
+                bar=qolBars.data()+offset*barSize;
+            } else if(row<0) {
                 while(left<246 && src[(sy+10)*256+left]==src[background(sy+10)+left]) ++left;
             } else {
                 bool active=selected && cursor==row;
@@ -396,11 +549,14 @@ struct Options {
                 if(row==Soundtrack) offset=int(soundtrackHD);
                 if(row==Voice) offset=int(voiceJP);
                 if(row==Renderer3D) offset=int(software3D);
-                if(row==Controls) offset=0;
+                if(row==Resolution3D) offset=activeSoftware3D?0:resolution3D-1;
+                if(row==LowSpec) offset=int(lowSpecPreference);
+                if(row==DetectSettings) offset=0;
+                if(row==Controls || row==QoL) offset=0;
                 if(row==Resolution && !displayPage) offset=displayBar;
                 else if(row==Resolution && mode==Fullscreen) offset=desktopSizeBar;
-                if(active) offset+=row==Language?LanguageSetting::total:(row==Soundtrack||row==Voice||row==Renderer3D)?2:row==Controls?1:(row<Resolution?commonBars:desktopBars);
-                bar=(row==Language?languageBars:row==Soundtrack?soundtrackBars:row==Voice?voiceBars:row==Controls?controlsBars:row==Renderer3D?rendererBars:(row<Resolution?android:desktop)).data()+offset*barSize;
+                if(active) offset+=row==Language?LanguageSetting::total:(row==Soundtrack||row==Voice||row==Renderer3D||row==LowSpec)?2:(row==Controls||row==QoL||row==DetectSettings)?1:row==Resolution3D?4:(row<Resolution?commonBars:desktopBars);
+                bar=(row==Language?languageBars:row==Soundtrack?soundtrackBars:row==Voice?voiceBars:row==Controls?controlsBars:row==QoL?qolCategoryBars:row==Renderer3D?rendererBars:row==Resolution3D?resolution3DBars:row==LowSpec?lowSpecBars:row==DetectSettings?detectBars:(row<Resolution?android:desktop)).data()+offset*barSize;
             }
             if(left>=246) continue;
             const int remaining=std::max(0,12-age);
@@ -418,27 +574,36 @@ struct Options {
                     std::fill(line+shift+offset+end,line+columns-10,line[shift+offset+end-1]);
             }
         }
-        tag(7,displayPage?"DISPLAY":"OPTIONS");
+        tag(7,qolPage?"QUALITY OF LIFE":displayPage?"DISPLAY":"OPTIONS");
+        const int tagGap=qolPage?std::min(columns/2-20,std::max(25,tagMasks["QUALITY OF LIFE"].w/2+4)):25;
         for(int y=0;y<14;y++) {
             int reach=8-std::abs(2*y-13)/2;
             auto line=canvas.data()+(7+y)*columns;
             for(int d=0;d<reach+10;d++) {
                 if(d==reach || d==reach+4 || d==reach+8) continue;
-                line[columns/2-25-d]=line[columns/2+24+d]=
+                line[columns/2-tagGap-d]=line[columns/2+tagGap-1+d]=
                     d<reach?0xff081031:d<reach+4?0xff0052bd:0xff00d8f8;
             }
         }
         const char* help[]={"CHANGE THE LCD GRID","CHANGE CAMERA FRAMING","SHOW MORE OR LESS TERRAIN","SHOW MORE OF THE BOSS ARENA",
-                            "SET THE GAME VOLUME","SET THE ANALOG STICK DEAD ZONE","MARK HOMING ATTACK TARGETS","PRESS A TO APPLY AND RESTART",
+                            "SET THE GAME VOLUME","SET THE ANALOG STICK DEAD ZONE","MARK HOMING ATTACK TARGETS",
+                            language!=LanguageSetting::JapaneseScript?"PRESS A TO APPLY AND RESTART":language!=activeSetting?"APPLY JAPANESE SCRIPT":"JAPANESE SCRIPT CREDIT",
                             soundtrackAvailable?(soundtrackHD!=activeSoundtrackHD?"A TO APPLY AND RESTART":"ORIGINAL OR CD AUDIO"):"CD AUDIO PACK NOT AVAILABLE",
-                            voiceAvailable?(voiceJP!=activeVoiceJP?"A TO APPLY AND RESTART":"ENGLISH OR JAPANESE VOICES"):"IMPORT JAPANESE ROM FIRST",
+                            voiceAvailable?(voiceJP!=activeVoiceJP?"A TO APPLY AND RESTART":(voiceJP&&!voiceTitleReady?"REIMPORT JAPANESE ROM FOR TITLE":"ENGLISH OR JAPANESE VOICES")):"IMPORT JAPANESE ROM FIRST",
                             "CONFIGURE CONTROLS",
+                            "OPEN OPTIONAL IMPROVEMENTS",
                             mode==Fullscreen?"FULLSCREEN USES DESKTOP SIZE":"CHANGE WINDOW SIZE",
                             "CHANGE GRAPHICS BACKEND","CHANGE WINDOW MODE",
                             "SYNC TO THE MONITOR","TRIPLE CAN ADD INPUT DELAY",
-                            software3D!=activeSoftware3D?"A TO APPLY AND RESTART":"SOFTWARE MAY HELP SLOW GPUS"};
+                            software3D!=activeSoftware3D?"A TO APPLY AND RESTART":"SOFTWARE MAY HELP SLOW GPUS",
+                            activeSoftware3D?"NEEDS HARDWARE RENDERER":resolution3DHelp[resolution3D-1],
+                            lowSpecPreference!=activeLowSpec?"PRESS A TO APPLY AND RESTART":lowSpecPreference&&resolution3D>1?"LOW SPEC: USE 1X FOR FRAME SKIP":"KEEP GAME SPEED ON SLOW PCS",
+                            detectAvailable?"A: TEST BEST GRAPHICS SETTINGS":"OPEN VIA ENCORE LAUNCHER"};
         if(notice>0) { --notice; tag(height-21,message); }
-        else if(selected && !entering) tag(height-21,!displayPage && cursor==Resolution?"OPEN DISPLAY SETTINGS":help[cursor]);
+        else if(qolPage) {
+            const char* qhelp=qol.row==QoLDraft::SuperForms?"AVAILABLE AFTER EXTRA ZONE":qol.row==QoLDraft::RetrySpecial?"RETRY A FAILED SPECIAL STAGE":qol.row==QoLDraft::AirBoost?"ONE AIR BOOST PER JUMP":qol.row==QoLDraft::TwoDigitLives?"SHOW LIVES UP TO 99":qol.row==QoLDraft::Stomp?"ONE STOMP PER JUMP":qol.row==QoLDraft::Homing?"CHOOSE HOMING STYLE":qol.row==QoLDraft::SuperHover?"SUPER FORM FLIGHT":qol.row==QoLDraft::RestartAct?"RESTART ACT FROM PAUSE":qol.row==QoLDraft::RestartSpecial?"RESTART SPECIAL FROM PAUSE":"A SAVE / B CANCEL";
+            tag(height-21,qhelp);
+        } else if(selected && !entering) tag(height-21,!displayPage && cursor==Resolution?"OPEN DISPLAY SETTINGS":help[cursor]);
         return true;
     }
 };

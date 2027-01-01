@@ -3,8 +3,10 @@ import base64, hashlib, json, struct, zlib
 from pathlib import Path
 if __package__:
     from .viewport_art import Rom, Bac, maybe_decompress, lcd_rows
+    from . import jp_script
 else:
     from viewport_art import Rom, Bac, maybe_decompress, lcd_rows
+    import jp_script
 
 SHA = "9fb3c797f08fd69d7f52f1266d2f0ab6c37727a3b4e808910d5d5a9599b26986"
 LANGS = ("ENGLISH", "FRENCH", "GERMAN", "ITALIAN", "SPANISH", "JAPANESE", "PORTUGUESE")
@@ -51,3 +53,4 @@ def generate(source, destination):
             result=restore(base,spec)
         if digest(result)!=spec['sha256']:raise ValueError(f'{name}: final hash mismatch')
         path=destination/name;path.write_bytes(result)
+    jp_script.generate(rom,destination)

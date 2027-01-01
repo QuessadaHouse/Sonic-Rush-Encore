@@ -1,8 +1,16 @@
 void android_finish_scanout();
 #include "margins-landing.hpp"
+
+ #include <cstdint>
+#include <cstdlib>
+extern "C" void rush_hover_identity_native_line_qa(const uint32_t*,unsigned,unsigned);
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+extern "C" void rush_hover_native_cal_line_qa(const uint32_t*,unsigned,unsigned);
+#endif
 #include "framing.hpp"
 #include "sonic_diag_log.h"
 #include "gpu2d.h"
+#include "normal_life_obj_plan.hpp"
 #include "sonic_lcd_routing.h"
 #include "host_profile.h"
 #include "gpu2d_window.h"
@@ -32,6 +40,17 @@ void android_finish_scanout();
 #include "vram.h"
 #include "emu_profile.h"
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+void nds_gpu3d_draw_deferred();
 namespace {
 
 struct Unit {
@@ -304,6 +323,9 @@ struct SonicPanorama {
     uint16_t hud_inset = 16;
 };
 SonicPanorama g_sonic_panorama, g_sonic_published_panorama[2];
+extern "C" bool rush_super_boss_fx_box_qa(uint32_t*);
+struct BossSuperFxScanout {std::array<uint32_t,9> box{};unsigned rows=0,lcd=2,width=0;};
+BossSuperFxScanout g_bossSuperFxScanout[2];
 const SonicWorldMap* g_sonic_world_map = nullptr;
 AdaptiveFrame g_sonic_panorama_pixels[2][2];
 // Count completed LCDC bitmap rows on the scheduler thread. Mixed-mode
@@ -435,6 +457,59 @@ uint8_t obj_view8(const NdsVramRendererView& view, int engine,
     if (const uint8_t* direct = view.obj[chunk])
         return direct[addr & 0x3FFFu];
     return static_cast<uint8_t>(nds_vram_read_obj(engine, addr, 1));
+}
+using NormalLifePlan = encore_normal_lives::Plan;
+bool g_normal_two_digit_lives = false;
+NormalLifePlan g_normal_life_plan[2][2]; // render-buffer, engine
+static uint32_t normal_life_read32(uint32_t p) {
+    uint32_t val=0;
+    for(unsigned i=0;i<4;i++) val|=uint32_t(bus_debug_read8(9,p+i))<<(8*i);
+    return val;
+}
+static bool normal_life_ram(uint32_t p,uint32_t bytes) {
+    return !(p&3u) && p>=0x02000000u && p<=0x02400000u-bytes;
+}
+static NormalLifePlan snapshot_normal_lives(const Unit& u,int engine,
+                            const uint8_t* oam,const NdsVramRendererView* vram) {
+    // Called on scheduler/presenter thread only, never in a renderer worker.
+    if(!g_normal_two_digit_lives || !oam || !vram ||
+       (u.dispcnt&0x1000u)==0 || ((u.dispcnt>>16)&(engine?1u:3u))!=1u) return {};
+    const uint32_t za=normal_life_read32(0x022c457cu)&0xffffu;
+    const uint32_t mode=normal_life_read32(0x022c4570u);
+    const unsigned character=bus_debug_read8(9,0x022c4560u);
+    const unsigned lives=bus_debug_read8(9,0x022c45a4u);
+    if((za&255u)>=7u || (za>>8)>=2u || mode!=0 || character>1 ||
+       lives<10 || lives>99 ||
+       normal_life_read32(0x02335fe0u)!=0xe2870022u ||
+       normal_life_read32(0x0233730cu)!=0xe3a0200au) return {};
+    const uint32_t task=normal_life_read32(0x0236aaa8u);
+    if(!normal_life_ram(task,0x30) ||
+       normal_life_read32(task+8)!=0x02337278u ||
+       normal_life_read32(task+12)!=0x02337338u) return {};
+    const uint32_t work=normal_life_read32(task+0x10u);
+    if(!normal_life_ram(work,0xaa8)) return {};
+    const uint32_t anim=work+0xa24;
+    if(normal_life_read32(anim+0x2c)!=0x4018u ||
+       (normal_life_read32(anim+8)&0xffffu)!=9u) return {};
+    encore_normal_lives::Frame f{};
+    f.enabled=true; f.normalGameplay=true; f.zoneAct=uint16_t(za);
+    f.mode=mode; f.character=character; f.globalLives=lives;
+    f.hudFlags=normal_life_read32(work);
+    f.hudLives=normal_life_read32(work+0x928)&0xffffu;
+    f.packed=normal_life_read32(work+0xaa0);
+    f.previous=normal_life_read32(work+0xaa4);
+    f.engine=unsigned(engine); f.dispcnt=u.dispcnt;
+    f.atlas=normal_life_read32(work+(engine?0x10:0xc));
+    f.digitVram=normal_life_read32(anim+(engine?0x60:0x5c));
+    const uint32_t xy=normal_life_read32(anim+(engine?0x4c:0x48));
+    f.nativeX=int16_t(xy); f.nativeY=int16_t(xy>>16);
+    const uint32_t base=engine?0x06600000u:0x06400000u;
+    if(f.atlas<base || f.atlas-base>0x20000u-1280) return {};
+    std::array<uint8_t,1280> atlas{};
+    for(unsigned i=0;i<atlas.size();i++)atlas[i]=obj_view8(*vram,engine,f.atlas-base+i);
+    std::array<encore_normal_lives::Obj,128> cells{};
+    for(unsigned i=0;i<cells.size();i++) cells[i]={view16(oam,i*8),view16(oam,i*8+2),view16(oam,i*8+4)};
+    return encore_normal_lives::build(f,cells.data(),cells.size(),atlas.data(),atlas.size());
 }
 uint16_t obj_view16(const NdsVramRendererView& view, int engine,
                     uint32_t addr) {
@@ -1214,7 +1289,7 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
                      const NdsVramRendererView& vram,
                      uint8_t* obj_window = nullptr, bool expand_affine = false,
                      int boost_margin = -1, int object_origin = 0,
-                     int map_right = 256, int slots = 128, Pixel* actors = nullptr, bool pause_hud = false, const uint8_t* managed = nullptr, int results_shift = 0, bool mapControl = false, bool extraHud = false, int extraHudMargin = 0) {
+                     int map_right = 256, int slots = 128, Pixel* actors = nullptr, bool pause_hud = false, const uint8_t* managed = nullptr, int results_shift = 0, bool mapControl = false, bool extraHud = false, int extraHudMargin = 0, const NormalLifePlan* lives = nullptr) {
     clear_pixels(out, out_width);
     if (actors) clear_pixels(actors, out_width);
     if (obj_window) std::fill_n(obj_window, out_width, 0u);
@@ -1223,15 +1298,26 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
     static constexpr int heights[16]={8,8,16,8,16,8,32,8,32,16,32,8,64,32,64,8};
     const uint32_t oam_base=0;
     const uint32_t pal_base=0x200u;
-    for (int n=slots-1;n>=0;--n) {
-            const uint16_t a0=view16(oam,oam_base+n*8);
+    // Only expand the verified original slot; never consume an unrelated OAM
+    // slot. No added iterations under the disabled or stock single-digit path.
+    int life_slot=-1;
+    if(lives && lives->valid && lives->slot<unsigned(slots) &&
+       ((line_y-(lives->source.a0&255u))&255u)<16u) {
+        const auto at=lives->slot*8;
+        if(view16(oam,at)==lives->source.a0 && view16(oam,at+2)==lives->source.a1 &&
+           view16(oam,at+4)==lives->source.a2) life_slot=int(lives->slot);
+    }
+    for (int ordinal=slots-1+(life_slot>=0);ordinal>=0;--ordinal) {
+            const int n=ordinal-(life_slot>=0 && ordinal>life_slot);
+            const auto* digit=life_slot==n?(ordinal>life_slot?&lives->units:&lives->tens):nullptr;
+            const uint16_t a0=digit?digit->a0:view16(oam,oam_base+n*8);
             // Most of OAM is hidden or on other rows. Reject those first.
             if ((a0&0x0300u)==0x0200u) continue;
             {
                 const int tallest=(a0&0x0300u)==0x0300u?128:64;
                 if (((line_y-(a0&0xFF))&0xFF)>=tallest) continue;
             }
-            const uint16_t a1=view16(oam,oam_base+n*8+2), a2=view16(oam,oam_base+n*8+4);
+            const uint16_t a1=digit?digit->a1:view16(oam,oam_base+n*8+2), a2=digit?digit->a2:view16(oam,oam_base+n*8+4);
             if(mapControl && map_corner(a0,a1,a2)) continue;
             if(managed && managed[n]==8) continue;
             const int priority=(a2>>10)&3;
@@ -1573,6 +1659,7 @@ struct LineJob {
     const uint8_t* palette[2]{};
     const uint8_t* oam[2]{};
     const NdsVramRendererView* vram[2]{};
+    NormalLifePlan normal_lives[2]{};
     // Owned copy: GPU3D::GetLine returns a pointer into shared scratch that is
     // valid only until the next call, and SoftRenderer::GetLine consumes
     // scanline-semaphore tokens, so only the scheduler thread may call it.
@@ -1730,24 +1817,24 @@ inline void resolve_world_actor(int engine, int x, const Unit& u, const Pixel& t
 
 // ---- Native 256-column resolver --------------------------------------------
 // Equivalent to the general per-pixel loop in compose_line6 for an ordinary DS
-// line: no panorama, no widescreen terrain, no HD layer export, no foreground
-// mask. Layer keys (priority, order) are unique, so the two front layers can be
+// line (no panorama) and for a wide scene without per-panorama rules: no
+// widescreen terrain, no HD layer export, no foreground mask. Layer keys (priority, order) are unique, so the two front layers can be
 // resolved one whole layer at a time, back to front, using byte source ids.
 // Only pixels fronted by an OBJ or the 3D layer need the full Pixel treatment.
 struct NativeLayers {
     enum : uint8_t { Backdrop = 0, Bg = 1, Model = 5, Object = 6 };
-    alignas(32) uint8_t top[256];
-    alignas(32) uint8_t below[256];
-    alignas(32) uint8_t window[256];
-    alignas(32) uint8_t cover[256];
-    alignas(32) uint8_t object[256];
+    alignas(32) uint8_t top[kMaxAdaptiveWidth];
+    alignas(32) uint8_t below[kMaxAdaptiveWidth];
+    alignas(32) uint8_t window[kMaxAdaptiveWidth];
+    alignas(32) uint8_t cover[kMaxAdaptiveWidth];
+    alignas(32) uint8_t object[kMaxAdaptiveWidth];
 };
 
-inline void native_push(NativeLayers& s, uint8_t id) {
+inline __attribute__((always_inline)) void native_push(NativeLayers& s, uint8_t id, int from, int to) {
     uint8_t* __restrict top = s.top;
     uint8_t* __restrict below = s.below;
     const uint8_t* __restrict cover = s.cover;
-    for (int x = 0; x < 256; ++x) {
+    for (int x = from; x < to; ++x) {
         const uint8_t m = cover[x], t = top[x];
         below[x] = static_cast<uint8_t>((t & m) | (below[x] & ~m));
         top[x] = static_cast<uint8_t>((id & m) | (t & ~m));
@@ -1774,51 +1861,76 @@ void native_window_line(const Unit& u, uint8_t y, const uint8_t* obj_window, uin
         native_window_fill(out, win[1], win[0], win[8]);
 }
 
+// Columns [start, end) of a canvas whose DS viewport begins at `inset`. Wide
+// planes cover the canvas; the others exist only inside the viewport.
+template <bool Wide>
 void compose_native_pixels(int engine, int y, const Unit& u, const Pixel& backdrop,
                            const std::array<BgLine, 4>& bg_lines, const int* active_bgs,
                            size_t bg_count, const Pixel* obj, const uint8_t* obj_window,
                            const uint32_t* line3d, uint8_t prio3d, uint32_t* out,
-                           LineScratch& sc) {
+                           LineScratch& sc, int start = 0, int end = 256, int inset = 0,
+                           const bool* wide_plane = nullptr,
+                           uint32_t* foreground_mask = nullptr, uint8_t foreground_layers = 0,
+                           const uint8_t* oam = nullptr) {
+    const int from = Wide ? start : 0, to = Wide ? end : 256;
     NativeLayers s;
     const bool windowed = (u.dispcnt & NDS_GPU2D_DISPCNT_WINDOW_ENABLE_MASK) != 0u;
-    if (windowed) native_window_line(u, static_cast<uint8_t>(y), obj_window, s.window);
-    std::memset(s.top, NativeLayers::Backdrop, 256);
-    std::memset(s.below, NativeLayers::Backdrop, 256);
+    if (windowed && !Wide) native_window_line(u, static_cast<uint8_t>(y), obj_window, s.window);
+    if (windowed && Wide) {
+        const NdsGpu2dWindowState state{u.dispcnt, u.win};
+        for (int x = from; x < to; ++x)
+            s.window[x] = nds_gpu2d_window_mask(
+                state, static_cast<uint8_t>(std::clamp(x - inset, 0, 255)),
+                static_cast<uint8_t>(y), obj_window[x] != 0u);
+    }
+    // Planes confined to the viewport are addressed from its left edge.
+    const uint16_t* plane[4]{};
+    for (size_t i = 0; i < bg_count; ++i)
+        plane[i] = bg_lines[i].color.data() - (Wide && !wide_plane[i] ? inset : 0);
+    std::memset(s.top + from, NativeLayers::Backdrop, to - from);
+    std::memset(s.below + from, NativeLayers::Backdrop, to - from);
     unsigned object_priorities = 0;
-    for (int x = 0; x < 256; ++x) {
+    for (int x = from; x < to; ++x) {
         const uint8_t key = obj[x].valid ? obj[x].priority : 0xffu;
         s.object[x] = key;
         object_priorities |= 1u << (key & 7u);
     }
     const auto clip = [&](uint8_t bit) {
         if (!windowed) return;
-        for (int x = 0; x < 256; ++x)
+        for (int x = from; x < to; ++x)
             s.cover[x] &= static_cast<uint8_t>((s.window[x] & bit) ? 0xffu : 0u);
     };
     for (int priority = 3; priority >= 0; --priority) {
         for (size_t i = bg_count; i-- > 0;) {
             const BgLine& l = bg_lines[i];
             if (l.prio != priority) continue;
-            const uint16_t* const color = l.color.data();
-            for (int x = 0; x < 256; ++x)
+            const uint16_t* const color = plane[i];
+            int left = from, right = to;
+            if (Wide && !wide_plane[i]) {
+                left = std::clamp(inset, from, to);
+                right = std::clamp(inset + 256, from, to);
+                std::memset(s.cover + from, 0, left - from);
+                std::memset(s.cover + right, 0, to - right);
+            }
+            for (int x = left; x < right; ++x)
                 s.cover[x] = static_cast<uint8_t>(static_cast<int16_t>(color[x]) >> 15);
             clip(static_cast<uint8_t>(1u << active_bgs[i]));
-            native_push(s, static_cast<uint8_t>(NativeLayers::Bg + i));
+            native_push(s, static_cast<uint8_t>(NativeLayers::Bg + i), from, to);
         }
         // BG0's slot is the 3D layer whenever line3d is supplied, so it sorts
         // in front of every other background of the same priority.
         if (line3d && prio3d == priority) {
-            for (int x = 0; x < 256; ++x)
+            for (int x = from; x < to; ++x)
                 s.cover[x] = static_cast<uint8_t>((line3d[x] & 0x1f000000u) ? 0xffu : 0u);
             clip(0x01u);
-            native_push(s, NativeLayers::Model);
+            native_push(s, NativeLayers::Model, from, to);
         }
         if (object_priorities & (1u << priority)) {
             const uint8_t p = static_cast<uint8_t>(priority);
-            for (int x = 0; x < 256; ++x)
+            for (int x = from; x < to; ++x)
                 s.cover[x] = static_cast<uint8_t>(s.object[x] == p ? 0xffu : 0u);
             clip(0x10u);
-            native_push(s, NativeLayers::Object);
+            native_push(s, NativeLayers::Object, from, to);
         }
     }
 
@@ -1831,7 +1943,7 @@ void compose_native_pixels(int engine, int y, const Unit& u, const Pixel& backdr
                          static_cast<uint8_t>((c >> 24) & 0x1Fu)};
         }
         const BgLine& l = bg_lines[id - NativeLayers::Bg];
-        return Pixel{rgb6(static_cast<uint16_t>(l.color[x] & 0x7FFFu)),
+        return Pixel{rgb6(static_cast<uint16_t>(plane[id - NativeLayers::Bg][x] & 0x7FFFu)),
                      l.target, 0, l.prio, l.order, true};
     };
     const auto target_of = [&](uint8_t id) -> uint8_t {
@@ -1839,44 +1951,79 @@ void compose_native_pixels(int engine, int y, const Unit& u, const Pixel& backdr
                id == NativeLayers::Object ? 0x10u :
                id == NativeLayers::Model ? 0x01u : bg_lines[id - NativeLayers::Bg].target;
     };
+    if (foreground_mask) {
+        // The mask depends only on which layer won, as in compose_line6.
+        uint32_t of[7]{};
+        for (uint8_t id = 0; id < NativeLayers::Bg + bg_count; ++id)
+            of[id] = foreground_layers != 0x40u && (target_of(id) & foreground_layers) ? 0xffffffffu : 0u;
+        const uint32_t object = foreground_layers != 0x40u && (0x10u & foreground_layers) ? 0xffffffffu : 0u;
+        for (int x = from; x < to; ++x) {
+            const uint8_t t = s.top[x];
+            if (t < NativeLayers::Model) foreground_mask[x] = of[t];
+            else if (t == NativeLayers::Model)
+                foreground_mask[x] = foreground_layers != 0x40u ||
+                    ((line3d[x] >> 24) & 0x1Fu) == 31u ? 0xffffffffu : 0u;
+            else foreground_mask[x] = foreground_layers != 0x40u && (foreground_layers & 0x80u) &&
+                    (oam[8 * obj[x].slot + 1] & 0xc0u) == 0u &&
+                    (oam[8 * obj[x].slot + 3] & 0xc0u) == 0x80u ? 0xfeffffffu : object;
+        }
+    }
     const unsigned effect = (u.bldcnt >> 6) & 3u;
-    for (int x = 0; x < 256;) {
+    // What compose() would find for each layer as the pixel behind.
+    bool second[7];
+    for (uint8_t id = 0; id < 7; ++id)
+        second[id] = (id == NativeLayers::Backdrop || id >= NativeLayers::Model ||
+                      size_t(id - NativeLayers::Bg) < bg_count) &&
+            (u.bldcnt & (uint16_t(target_of(id)) << 8)) != 0u;
+    const bool model_effect = effect >= 2u && (u.bldcnt & 0x01u);
+    const bool object_effect = effect != 0u && (u.bldcnt & 0x10u);
+    for (int x = from; x < to;) {
         const uint8_t t = s.top[x], b = s.below[x];
         if (t < NativeLayers::Model) {
             // Background or backdrop in front: no OBJ/3D ownership, no per-pixel
             // alpha, so the whole run shares one color effect.
             const bool effects = !windowed || (s.window[x] & 0x20u);
-            int end = x + 1;
+            int last = x + 1;
             if (windowed)
-                while (end < 256 && s.top[end] == t && s.below[end] == b &&
-                       s.window[end] == s.window[x]) ++end;
+                while (last < to && s.top[last] == t && s.below[last] == b &&
+                       s.window[last] == s.window[x]) ++last;
             else
-                while (end < 256 && s.top[end] == t && s.below[end] == b) ++end;
-            if (sc.actor) std::memset(sc.actor + x, 0, end - x);
-            if (t == NativeLayers::Backdrop) std::fill(out + x, out + end, backdrop.color);
+                while (last < to && s.top[last] == t && s.below[last] == b) ++last;
+            if (!Wide && sc.actor) std::memset(sc.actor + x, 0, last - x);
+            if (t == NativeLayers::Backdrop) std::fill(out + x, out + last, backdrop.color);
             else {
-                const uint16_t* const color = bg_lines[t - NativeLayers::Bg].color.data();
-                for (int n = x; n < end; ++n)
+                const uint16_t* const color = plane[t - NativeLayers::Bg];
+                for (int n = x; n < last; ++n)
                     out[n] = rgb6(static_cast<uint16_t>(color[n] & 0x7FFFu));
             }
             if (effects && (u.bldcnt & target_of(t))) {
                 if (effect == 1u) {
                     if (u.bldcnt & (uint16_t(target_of(b)) << 8))
-                        for (int n = x; n < end; ++n)
+                        for (int n = x; n < last; ++n)
                             out[n] = blend(out[n], fetch(b, n).color, u.eva, u.evb);
                 } else if (effect == 2u) {
-                    for (int n = x; n < end; ++n) out[n] = brighten(out[n], u.evy);
+                    for (int n = x; n < last; ++n) out[n] = brighten(out[n], u.evy);
                 } else if (effect == 3u) {
-                    for (int n = x; n < end; ++n) out[n] = darken(out[n], u.evy);
+                    for (int n = x; n < last; ++n) out[n] = darken(out[n], u.evy);
                 }
             }
-            x = end;
+            x = last;
             continue;
         }
         const uint8_t window_mask = windowed ? s.window[x] : 0x3Fu;
+        if (Wide || !sc.actor) {
+            // No blend and no brightness: compose() returns the front color.
+            if (t == NativeLayers::Model
+                    ? !second[b] && !(model_effect && (window_mask & 0x20u))
+                    : !(second[b] && obj[x].alpha) && !(object_effect && (window_mask & 0x20u))) {
+                out[x] = t == NativeLayers::Model ? line3d[x] & 0x003F3F3Fu : obj[x].color;
+                ++x;
+                continue;
+            }
+        }
         const Pixel top = fetch(t, x);
         Pixel below = fetch(b, x);
-        if (sc.actor) resolve_world_actor(engine, x, u, top, below, window_mask, sc);
+        if (!Wide && sc.actor) resolve_world_actor(engine, x, u, top, below, window_mask, sc);
         out[x] = compose(u, top, below, (window_mask & 0x20u) != 0u);
         ++x;
     }
@@ -1896,7 +2043,8 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
                    NdsSonicPanorama panorama = NdsSonicPanorama::None,
                    bool options_front = false, int visible_width = 256,
                    const SonicWorldMap* world_map = nullptr,
-                   const SonicStageTerrain* terrain = nullptr, int hud_inset = 16) {
+                   const SonicStageTerrain* terrain = nullptr, int hud_inset = 16,
+                   const NormalLifePlan* lives = nullptr) {
     const bool wide = width > 256;
     const bool scene = panorama != NdsSonicPanorama::None;
     const int overscan = (width - 256) / 2;
@@ -1929,7 +2077,7 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
         render_obj_line(u, engine, y, obj, width, oam, palette, vram,
                         obj_window, wide && !scene, boost_margin, object_origin, map_right, 128,
                         sc.actor && width==256 ? sc.actors : nullptr, sc.pauseHud, sc.managed, results_shift, panorama==NdsSonicPanorama::WorldMap && engine==0,
-                        wide && panorama==NdsSonicPanorama::ExtraBattle && engine==0, crop + 4);
+                        wide && panorama==NdsSonicPanorama::ExtraBattle && engine==0, crop + 4, lives);
         if(sc.demoRow && width>=256)
             for(int x=0;x<256;++x) if(sc.actors[x].valid)
                 obj[(width-256)/2+x]=sc.actors[x];
@@ -2077,9 +2225,10 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
         }
     }
     if (!scene && !wide && !terrain && !options_front && !reuse_backgrounds && !layers &&
-        !foreground_mask && !sc.command) {
-        compose_native_pixels(engine, y, u, backdrop, bg_lines, active_bgs, bg_count, obj,
-                              obj_window, bg0_3d ? line3d : nullptr, prio3d, out, sc);
+        !sc.command) {
+        compose_native_pixels<false>(engine, y, u, backdrop, bg_lines, active_bgs, bg_count, obj,
+                                     obj_window, bg0_3d ? line3d : nullptr, prio3d, out, sc, 0, 256, 0,
+                                     nullptr, foreground_mask, foreground_layers, oam);
         return;
     }
     const bool anchor_scene_left = panorama == NdsSonicPanorama::Options ||
@@ -2149,6 +2298,23 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
         while (right > overscan + 256 && !(line3d[right - 1] & color_mask)) --right;
         if (left > start && has_sky_reference(left, 1)) sky_left = left;
         if (right < end && has_sky_reference(right - 1, -1)) sky_right = right;
+    }
+    // Scenes that only widen their planes follow the ordinary layer rules.
+    const bool plain_scene =
+        panorama == NdsSonicPanorama::BossBattle || panorama == NdsSonicPanorama::Gameplay ||
+        panorama == NdsSonicPanorama::Scene || panorama == NdsSonicPanorama::ExtraBattle ||
+        panorama == NdsSonicPanorama::ExtraFinale ||
+        panorama == NdsSonicPanorama::ExtraTeamAttack ||
+        panorama == NdsSonicPanorama::ExtraFarewell ||
+        panorama == NdsSonicPanorama::BossTransition ||
+        panorama == NdsSonicPanorama::Opening || panorama == NdsSonicPanorama::Title ||
+        (panorama == NdsSonicPanorama::SpecialTrack && sky_left == start && sky_right == end);
+    if (plain_scene && !terrain && !layers && !foreground_mask && !sc.command &&
+        !options_front && !(sc.actor && width == 256)) {
+        compose_native_pixels<true>(engine, y, u, backdrop, bg_lines, active_bgs, bg_count, obj,
+                                    obj_window, bg0_3d ? line3d : nullptr, prio3d, out, sc,
+                                    start, end, overscan, span.data());
+        return;
     }
     PackedPixel bg_template[4];
     for (size_t i = 0; i < bg_count; ++i)
@@ -2450,6 +2616,9 @@ bool line_forceblank(const LineJob& job, int engine) {
 }
 
 #include "world-landing.inc"
+#ifdef ENCORE_PRIVATE_HOVER_PRESENT_VERIFIED
+#include "EncoreHoverWorldPresentation.h"
+#endif
 void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
     auto& world=worlds[job.buffer];
     if(engine==0 && margins::tracePlayer() && margins::visiblePlayer.valid) {
@@ -2532,11 +2701,24 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
             sc.command=dst;
             sc.aux=effect_aux[job.buffer][job.screen[engine]].data()+y*256;
         }
+        const NormalLifePlan* lives=&job.normal_lives[engine];
+        const bool life_row=lives->valid && ((y-(lives->source.a0&255u))&255u)<16u;
+        // For native display capture from the 2D composite preserve original
+        // pixels exactly. A second composition only affects host scanout.
+        const bool life_capture=life_row && mode==1u && cap &&
+            !(u.capture&0x01000000u);
+        if(life_capture) {
+            compose_line6(engine,y,u,palette,oam,vram,line3d,bg0_3d,
+                          comp6.data(),sc,nullptr,nullptr,0);
+            stage_capture(u,y,capw,comp6.data(),line3d,job);
+        }
         if (need_comp)
             compose_line6(engine, y, u, palette, oam, vram, line3d,
                           bg0_3d, comp6.data(), sc,
                           engine == 0 && job.pc_raster ? &g_pc_layers[job.buffer] : nullptr,
-                          foreground, job.menu_foreground_layers);
+                          foreground, job.menu_foreground_layers,
+                          256,false,NdsSonicPanorama::None,false,256,nullptr,nullptr,16,
+                          mode==1u? lives:nullptr);
         const uint32_t mbmode = u.master_bright >> 14;
         const uint32_t mb = std::min<uint32_t>(16, u.master_bright & 0x1Fu);
         auto bright = [&](uint32_t c6) {
@@ -2613,7 +2795,7 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
             for (int x = 0; x < 256; ++x) foreground[x] &= dst[x];
             g_menu_foreground_rows[job.buffer][y] = true;
         }
-        if (cap)
+        if (cap && !life_capture)
             stage_capture(u, y, capw, need_comp ? comp6.data() : nullptr,
                           line3d, job);
         return;
@@ -2622,7 +2804,7 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
     std::array<Pixel,256>& obj = sc.obj;
     const auto obj_start = profiling() ? std::chrono::steady_clock::now()
                                        : std::chrono::steady_clock::time_point{};
-    render_obj_line(u,engine,y,obj.data(),256,oam,palette,vram);
+    render_obj_line(u,engine,y,obj.data(),256,oam,palette,vram,nullptr,false,-1,0,256,128,nullptr,false,nullptr,0,false,false,0,&job.normal_lives[engine]);
     if (profiling()) {
         sc.obj_ns += static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -2709,7 +2891,7 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
     }
     if (profiling()) ++sc.text_lines[engine][bg_count];
     // Windows are disabled on this path, so the layer index is only a label.
-    compose_native_pixels(engine, y, u, backdrop, bg_lines, active_bgs, bg_count,
+    compose_native_pixels<false>(engine, y, u, backdrop, bg_lines, active_bgs, bg_count,
                           obj.data(), nullptr, nullptr, 0, sc.comp6.data(), sc);
     present_line6(dst, sc.comp6.data(), 256, mbmode, mb);
 }
@@ -3214,6 +3396,11 @@ void snapshot_sonic_stage_terrain(SonicStageTerrain& out, const SonicStageTerrai
     }
 }
 
+// Host-only drawing skip (optional Low Spec preset). The whole guest-visible
+// latch still runs; only pixels nobody will present are left undrawn.
+bool g_draw_skip_requested = false;
+bool g_draw_skip = false;
+
 void latch_line(int y, LineJob& job, bool inline_world=false) {
     const bool engine_a_on_top = (nds_powercontrol9() & 0x8000u) != 0;
     job.y = y;
@@ -3234,6 +3421,7 @@ void latch_line(int y, LineJob& job, bool inline_world=false) {
     }
     job.panorama = g_sonic_published_panorama[job.buffer];
     if (y == 0) {
+        nds_gpu3d_hires_latch(job.buffer, static_cast<uint16_t>(g_unit[0].master_bright));
         g_bitmap_rows[job.buffer] = {};
         const int raster_width = nds_gpu3d_output_width();
         auto& native = g_pc_layers[job.buffer];
@@ -3255,6 +3443,8 @@ void latch_line(int y, LineJob& job, bool inline_world=false) {
         job.palette[e] = nds_vram_renderer_palette(e);
         job.oam[e] = nds_vram_renderer_oam(e);
         job.vram[e] = nds_vram_renderer_view(e);
+        if(y==0) g_normal_life_plan[job.buffer][e]=snapshot_normal_lives(job.unit[e],e,job.oam[e],job.vram[e]);
+        job.normal_lives[e]=g_normal_life_plan[job.buffer][e];
     }
     if (job.panorama.mode == NdsSonicPanorama::Fixed &&
         ((job.unit[0].dispcnt >> 16) & 3u) == 2u)
@@ -3295,6 +3485,11 @@ void latch_line(int y, LineJob& job, bool inline_world=false) {
     if (y == 0 && (g_unit[0].capture & 0x80000000u))
         g_unit[0].capture_latch = true;
     job.unit[0].capture_latch = g_unit[0].capture_latch;
+    if (y == 0) {
+        // A display capture writes guest VRAM, so such a frame is always drawn.
+        g_draw_skip = g_draw_skip_requested && !g_unit[0].capture_latch;
+        if (!g_draw_skip) nds_gpu3d_draw_deferred();
+    }
 
     job.cap = false;
     job.capw = 0;
@@ -3308,6 +3503,21 @@ void latch_line(int y, LineJob& job, bool inline_world=false) {
     job.bg0_3d = (job.unit[0].dispcnt & 0x8u) != 0 &&
                  (job.unit[0].dispcnt & 0x100u) != 0;
 
+    // Exact geometry-to-published-panorama join. Every row must use the same
+    // native 3D bank, actual engine A LCD and frame aperture; reject capture,
+    // blank, forced non-3D, partial or changing frames.
+    auto& bossFx=g_bossSuperFxScanout[job.buffer];
+    if(!y)bossFx={};
+    if(job.panorama.mode==NdsSonicPanorama::BossBattle&&job.panorama.width>256&&
+       job.panorama.lcd_mask==(1u<<job.screen[0])&&job.bg0_3d&&job.engine_active[0]&&
+       !line_forceblank(job,0)&&((job.unit[0].dispcnt>>16)&3u)==1u&&!job.cap&&!g_frame_capture_active&&!g_present_capture_active){
+        std::array<uint32_t,9> box{};
+        if(rush_super_boss_fx_box_qa(box.data())&&box[4]==nds_gpu3d_output_width()&&
+           box[4]>=job.panorama.width){
+            if(!y){bossFx.box=box;bossFx.lcd=job.screen[0];bossFx.width=job.panorama.width;}
+            if(bossFx.rows==unsigned(y)&&box==bossFx.box&&bossFx.lcd==unsigned(job.screen[0])&&bossFx.width==job.panorama.width)++bossFx.rows;
+        }
+    }
     sonic_capture_camera_gap(job);
     const int raster_width = nds_gpu3d_output_width();
     const bool stage_scanout = job.panorama.mode == NdsSonicPanorama::Gameplay &&
@@ -3349,6 +3559,9 @@ void latch_line(int y, LineJob& job, bool inline_world=false) {
     }
 
     if (!y && inline_world) worlds[job.buffer].begin(job,world_request);
+#ifdef ENCORE_PRIVATE_HOVER_PRESENT_VERIFIED
+    if(!y)hoverWorldBegin(job,inline_world);
+#endif
     if (!y) android_finish_scanout();
     // The 3D line and the wide-3D snapshot are pulled here, in scanline order,
     // under exactly the condition the inline render used: GPU3D::GetLine writes
@@ -3356,7 +3569,7 @@ void latch_line(int y, LineJob& job, bool inline_world=false) {
     // scanline-semaphore tokens, so no other thread may call it.
     const bool engine_a_renders =
         job.engine_active[0] && !line_forceblank(job, 0);
-    if (engine_a_renders &&
+    if (engine_a_renders && !g_draw_skip &&
         line_general_path(job.unit[0], 0, job.bg0_3d, job.cap)) {
         const uint32_t* const line3d = nds_gpu3d_line(y);
         if (line3d) {
@@ -3365,11 +3578,20 @@ void latch_line(int y, LineJob& job, bool inline_world=false) {
         }
         if (job.bg0_3d) {
             const uint16_t wide_width = nds_gpu3d_output_width();
+            static const bool identityProbe=[] {const char* p=std::getenv("RUSH_SUPER_QA_HOVER_PRESENT_IDENTITY");return p&&p[0]=='1'&&p[1]==0;}();
+            // Ordinary gameplay keeps native 256 raster; read its existing scanline copy.
+            // Do not fetch an extra GetLine or change native/host compositor pixels.
+            if(identityProbe && wide_width==256u && job.line3d)
+                rush_hover_identity_native_line_qa(job.line3d_storage.data(),256u,y);
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+            if(wide_width==256u&&job.line3d)rush_hover_native_cal_line_qa(job.line3d_storage.data(),256u,y);
+#endif
             if (wide_width > 256u &&
                 wide_width <= static_cast<uint16_t>(kMaxAdaptiveWidth)) {
                 const size_t offset = static_cast<size_t>(y) * wide_width;
                 std::copy_n(nds_gpu3d_wide_line(y), wide_width,
                             g_wide_3d_frame[job.buffer].data() + offset);
+                if(identityProbe) rush_hover_identity_native_line_qa(g_wide_3d_frame[job.buffer].data()+offset,wide_width,y);
                 if (g_adaptive_skybox_fill) {
                     const uint32_t* const attr = nds_gpu3d_wide_attr_line(y);
                     if (attr)
@@ -3428,7 +3650,7 @@ void render_sonic_wide_line(const LineJob& job, LineScratch& sc) {
                   line3d, job.bg0_3d, sc.wide_comp6.data(), sc,
                   job.pc_raster ? &g_pc_wide_layers[job.buffer] : nullptr, nullptr, 0,
                   width, shared_backgrounds, NdsSonicPanorama::None, false, job.panorama.width,
-                  nullptr, job.terrain, job.panorama.hud_inset);
+                  nullptr, job.terrain, job.panorama.hud_inset, &job.normal_lives[0]);
     const uint32_t mode = u.master_bright >> 14;
     const uint32_t intensity = std::min<uint32_t>(16, u.master_bright & 31u);
     const int crop = (width - visible_width) / 2;
@@ -3505,7 +3727,7 @@ void render_sonic_panorama_line(const LineJob& job, int engine, LineScratch& sc)
                   line3d, bg0, sc.wide_comp6.data(), sc,
                   engine == 0 && job.pc_raster && frame.width > 256 ? &g_pc_wide_layers[job.buffer] : nullptr,
                   (options_front || frame.mode == NdsSonicPanorama::CharacterArt || map_panel) ? alpha.data() : nullptr, 0x13u,
-                  width, false, frame.mode, options_front, frame.width, job.world_map, nullptr, frame.hud_inset);
+                  width, false, frame.mode, options_front, frame.width, job.world_map, nullptr, frame.hud_inset, &job.normal_lives[engine]);
     const unsigned mode = u.master_bright >> 14;
     const unsigned intensity = std::min<unsigned>(16u, u.master_bright & 31u);
     for (int x = 0; x < frame.width; ++x) {
@@ -3552,6 +3774,9 @@ void render_line_job(LineJob& job, LineScratch& sc) {
         render_sonic_panorama_line(job, 0, sc);
         if (job.engine_active[1]) render_engine_line(job, 1, sc);
         render_sonic_panorama_line(job, 1, sc);
+#ifdef ENCORE_PRIVATE_HOVER_PRESENT_VERIFIED
+        hoverWorldCompose(job,sc);
+#endif
         return;
     }
     const auto start = std::chrono::steady_clock::now();
@@ -3561,6 +3786,9 @@ void render_line_job(LineJob& job, LineScratch& sc) {
     const auto middle = std::chrono::steady_clock::now();
     if (job.engine_active[1]) render_engine_line(job, 1, sc);
     render_sonic_panorama_line(job, 1, sc);
+#ifdef ENCORE_PRIVATE_HOVER_PRESENT_VERIFIED
+    hoverWorldCompose(job,sc);
+#endif
     const auto finish = std::chrono::steady_clock::now();
     sc.render_ns += ns_since(start, finish);
     const uint64_t engine_a_ns = ns_since(start, middle);
@@ -3646,13 +3874,33 @@ uint32_t g_staged_bank_mask = 0;
 // Next ring index whose staged capture has still to be applied.
 uint64_t g_capture_apply_index = 0;
 
+// Wait until an earlier row is finished. It is usually a moment away, but when
+// its thread has lost the CPU, polling only takes that CPU from it, so after a
+// short spin the waiter really sleeps.
+void wait_row(std::atomic<bool>& ready) {
+    for(int spin=0;spin<256;++spin) {
+        if(ready.load(std::memory_order_acquire)) return;
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#endif
+    }
+    while(!ready.load(std::memory_order_acquire)) {
+#if defined(_WIN32)
+        bool pending=false;
+        WaitOnAddress(&ready,&pending,sizeof(pending),2);
+#else
+        std::this_thread::yield();
+#endif
+    }
+}
 void render_ordered(LineJob& job,LineScratch& sc) {
     auto& f=fences[job.y];
-    for(int dep:f.prior)
-        if(dep>=0) while(!fences[dep].ready.load(std::memory_order_acquire))
-            std::this_thread::yield();
+    for(int dep:f.prior) if(dep>=0) wait_row(fences[dep].ready);
     render_line_job(job,sc);
-    f.ready.store(true,std::memory_order_release);
+    f.ready.store(true,std::memory_order_seq_cst);
+#if defined(_WIN32)
+    WakeByAddressAll(&f.ready);
+#endif
 }
 void worker_main(Pool* pool, LineScratch* sc) {
     // Registered with the always-on host sampler so that emu-thread time spent
@@ -3848,6 +4096,7 @@ PoolShutdownGuard g_pool_shutdown_guard{};
 void submit_line(int y) {
     if (!g_pool) {
         latch_line(y, g_latch_job,true);
+        if (g_draw_skip) return;
         render_line_job(g_latch_job, g_inline_scratch);
         // Single-threaded: the capture write lands immediately, exactly where
         // DoCapture used to run.
@@ -3865,6 +4114,7 @@ void submit_line(int y) {
     }
     LineJob& job = pool->jobs[head % kJobSlots];
     latch_line(y, job, true);
+    if (g_draw_skip) return;
     prepare_dependencies(job);
     if (line_reads_staged_bank(job)) {
         drain_pool(NDS_GPU2D_FENCE_CAPTURE);
@@ -3907,6 +4157,8 @@ void nds_gpu2d_reset(){
     for (auto& layers : g_pc_layers) layers.scanlines.fill(0);
     for (auto& layers : g_pc_wide_layers) layers.scanlines.fill(0);
     for (auto& frame : g_sonic_published_panorama) frame = {};
+    for(auto& fx:g_bossSuperFxScanout)fx={};
+    for(auto& frame : g_normal_life_plan) for(auto& plan:frame) plan={};
     g_main_displayed_3d[0] = g_main_displayed_3d[1] = false;
     g_front = 0;
     g_present_main_route={};
@@ -3994,6 +4246,12 @@ const char* nds_gpu2d_fence_cause_name(uint32_t index) {
         "vram", "vramcnt", "palette", "oam", "frame", "present", "slots",
         "capture"};
     return index < NDS_GPU2D_FENCE_CAUSE_COUNT ? kNames[index] : "?";
+}
+
+void nds_gpu2d_set_draw_skip(bool skip) { g_draw_skip_requested = skip; }
+// A pending display capture feeds guest VRAM and can never be skipped.
+bool nds_gpu2d_draw_required() {
+    return (g_unit[0].capture & 0x80000000u) != 0u || g_unit[0].capture_latch;
 }
 
 void nds_gpu2d_drain(uint32_t cause) { drain_pool(cause); }
@@ -4091,6 +4349,8 @@ bool gpu2d_savestate_import(const NdsGpu2dSaveState& in,
     for (auto& layers : g_pc_layers) layers.scanlines.fill(0);
     for (auto& layers : g_pc_wide_layers) layers.scanlines.fill(0);
     for (auto& frame : g_sonic_published_panorama) frame = {};
+    for(auto& fx:g_bossSuperFxScanout)fx={};
+    for(auto& frame : g_normal_life_plan) for(auto& plan:frame) plan={};
     g_main_displayed_3d[0] = g_main_displayed_3d[1] = false;
     g_present_main_route={};
     g_sonic_camera_gap[0].height = g_sonic_camera_gap[1].height = 0;
@@ -4170,9 +4430,10 @@ void prepare_direct_frame() {
     AdaptiveFrame& object_frame =
         g_direct_object_frame[g_direct_object_write];
     std::array<Pixel, kMaxAdaptiveWidth> obj{};
+    const auto normal_lives=snapshot_normal_lives(u,0,oam,vram);
     for (int y = 0; y < 192; ++y) {
         render_obj_line(u, 0, y, obj.data(), output_width,
-                        oam, palette, *vram);
+                        oam, palette, *vram,nullptr,false,-1,0,256,128,nullptr,false,nullptr,0,false,false,0,&normal_lives);
         uint32_t* const dst = object_frame.data() +
             static_cast<size_t>(y) * output_width;
         for (int x = 0; x < output_width; ++x) {
@@ -4212,6 +4473,10 @@ void prepare_direct_frame() {
     }
 }
 
+void nds_gpu2d_set_normal_two_digit_lives(bool enabled) {
+    // Called on scheduler thread (same as other GPU2D setting setters).
+    g_normal_two_digit_lives=enabled;
+}
 void nds_gpu2d_start_frame(){
     drain_pool(NDS_GPU2D_FENCE_FRAME);
     // The frontend presents g_front after this boundary, while rasterization
@@ -4438,6 +4703,7 @@ struct AdaptiveCtx {
     bool wide_affine = false;
     bool guest_wide = false;
     bool emit_hd = false;
+    NormalLifePlan normal_lives{};
     uint32_t front = 0;
 };
 
@@ -4470,7 +4736,7 @@ void composite_adaptive_line(const AdaptiveCtx& c, int y,
     auto& hud_bg_lines = sc.hud_bg_lines;
     (void)extra;
     render_obj_line(u, 0, y, obj.data(), output_width,
-                    oam, palette, *vram, obj_window.data(), c.guest_wide);
+                    oam, palette, *vram, obj_window.data(), c.guest_wide,-1,0,256,128,nullptr,false,nullptr,0,false,false,0,&c.normal_lives);
     std::array<bool, 3> extended{};
     for (size_t i = 0; i < hud_bg_count; ++i) {
         const int bg = hud_bgs[i];
@@ -5077,6 +5343,7 @@ const uint32_t* nds_gpu2d_adaptive_framebuffer(
     ctx.guest_wide = native_fallback && nds_gpu3d_guest_wide_projection();
     ctx.emit_hd = emit_hd;
     ctx.front = g_front;
+    ctx.normal_lives=g_normal_life_plan[g_front][0];
     composite_adaptive_frame(ctx);
     if (emit_hd) {
         g_hd_frame.top_pixels = g_hd_top_pixels.data();
@@ -5280,8 +5547,14 @@ const uint32_t* android_world(int request,int& published,int mode,bool& paused,b
     presentedBlack=published && frame.fadeBlack==16;
     if(!published) return nullptr;
     paused=frame.pauseHud;
+#ifdef ENCORE_PRIVATE_HOVER_PRESENT_VERIFIED
+    auto* h=hoverWorldCommit(frame,g_front);
+    frame.finishWheels();
+    frame.overlay(h?h->lcd[0].data():nullptr,h?h->lcd[1].data():nullptr);
+#else
     frame.finishWheels();
     frame.overlay();
+#endif
     frame.tracePlacements();
     if(audit) {
         int dark=0;
@@ -5295,6 +5568,42 @@ const uint32_t* android_world(int request,int& published,int mode,bool& paused,b
     }
     return frame.pixels;
 }
+// High-resolution 3D of the frame now being presented, and where native
+// raster column/row 0 falls in the picture android_world returned.
+NdsGpu3dHires android_hires(bool world,int& x,int& y) {
+    drain_pool(NDS_GPU2D_FENCE_PRESENT);
+    auto hires=nds_gpu3d_hires(g_front);
+    const auto& frame=worlds[g_front];
+    if(world) { x=frame.projectionX-(hires.width-256)/2; y=frame.projectionY; }
+    return hires;
+}
+// Read-only metadata for the exact front buffer returned by android_world.
+// A stale/menu/fallback pointer cannot accidentally acquire a world anchor.
+bool android_boss_super_fx_anchor(int lcd,unsigned width,uint32_t owner,unsigned stage,uint32_t serial,int& x,int& y,uint32_t& clock){
+    const auto& f=g_bossSuperFxScanout[g_front];const auto& p=g_sonic_published_panorama[g_front];
+    if(f.rows!=192||p.mode!=NdsSonicPanorama::BossBattle||lcd<0||lcd>1||f.lcd!=unsigned(lcd)||f.width!=width||
+       f.box[0]!=owner||f.box[1]!=stage||f.box[2]!=serial||f.box[4]<width)return false;
+    const int crop=int(f.box[4]-width)/2;
+    const int l=int(f.box[5])-crop,t=int(f.box[6]),r=int(f.box[7])-crop,b=int(f.box[8]);
+    if(l<2||r>=int(width)-2||t<2||b>=190)return false;
+    x=(l+r)/2;y=(t+b)/2;clock=f.box[3];return true;
+}
+bool android_super_fx_anchor(const uint32_t* pixels,uint32_t owner,unsigned stage,int& x,int& y,uint32_t& clock,uint32_t& drawToken,uint32_t& drawClock) {
+    const auto& frame=worlds[g_front];
+    if(!pixels||pixels!=frame.pixels||!frame.width||frame.pauseHud||frame.pauseSprites||
+       frame.fadeBlack||!frame.superFxOwner||frame.superFxOwner!=owner||frame.superFxStage!=stage)return false;
+    x=frame.superFxX;y=frame.superFxY;clock=frame.stageClock;drawToken=frame.superFxDrawToken;drawClock=frame.superFxDrawClock;return true;
+}
+bool android_qol_stomp_fx_anchor(const uint32_t* pixels,uint32_t owner,unsigned stage,int width,int height,
+                                 int& x,int& y,int32_t& rawX,int32_t& rawY,uint32_t& worldClock,uint32_t& poseClock,const uint8_t*& layers) {
+    const auto& frame=worlds[g_front];
+    if(!pixels||pixels!=frame.pixels||width!=frame.width||height!=frame.height||!frame.width||
+       frame.pauseHud||frame.pauseSprites||frame.fadeBlack||frame.flightWhite||frame.openingAlpha||
+       !frame.stompFxOwner||frame.stompFxOwner!=owner||frame.stompFxStage!=stage||
+       frame.stompFxPoseClock>frame.stageClock||frame.stageClock-frame.stompFxPoseClock>2u)return false;
+    x=frame.stompFxX;y=frame.stompFxY;rawX=frame.stompFxRawX;rawY=frame.stompFxRawY;
+    worldClock=frame.stageClock;poseClock=frame.stompFxPoseClock;layers=frame.layers;return true;
+}
 void android_set_reticle(bool enabled) { rush_hud::reticle=enabled; }
 void android_effect_mode(int mode) { effect_mode=mode; }
 void android_set_viewport_art(bool enabled) {
@@ -5306,3 +5615,7 @@ void android_set_viewport_art(bool enabled) {
 const uint32_t* android_effect_plane(int lcd, bool ref) {
     return (ref ? effect_ref : effect_aux)[g_front][lcd].data();
 }
+
+#ifdef ENCORE_PRIVATE_HOVER_OFFSCREEN
+extern "C" bool rush_hover_capture_absent_qa(){return !g_frame_capture_active&&!g_present_capture_active&&!(g_unit[0].capture&0x80000000u)&&!g_unit[0].capture_latch;}
+#endif

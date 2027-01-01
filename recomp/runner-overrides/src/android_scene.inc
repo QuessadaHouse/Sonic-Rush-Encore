@@ -324,7 +324,10 @@ SonicFrameView sonic_frame_view(bool separate, bool menu_open, int main_lcd,
         scene == SonicScene::ZoneActSelect;
     static uint64_t last_map_ns = 0;
     if (map_stats || map_menu) last_map_ns = now_ns;
-    const bool map_exit = scene == SonicScene::Other && last_map_ns &&
+    // During boss-act loading the old map LCD can remain selected.
+    const bool entering_boss_act = scene == SonicScene::Other &&
+        bus_debug_read8(9, 0x022c457du) == 2u;
+    const bool map_exit = scene == SonicScene::Other && !entering_boss_act && last_map_ns &&
         now_ns - last_map_ns < 1'000'000'000ull;
     static uint64_t last_title_ns = 0;
     if (scene == SonicScene::TitleScreen) last_title_ns = now_ns;
