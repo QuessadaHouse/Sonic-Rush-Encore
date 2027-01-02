@@ -78,6 +78,7 @@ struct Sample {
     bool nativeBoostAir = false; // Positive narrowly classified native trick / post-hover Air Boost context.
     bool nativeStompAir = false; // Private deliberate spin re-entry, independent from boost.
     bool nativeHomingAir = false; // Genuine clean post-hover with live native target only.
+    bool nativeTrickHoming = false; // Controllable trick-capable air (spring) with a live native target.
     bool nativeBusy = true; // Gimmick, vehicle, launcher, animation, death, goal, etc.
     bool superActive = false; // Existing Super Sonic/Burning Blaze dash has priority.
     bool nativeSuperStomp = false; // authoritative private exclusive permit, Stomp only
@@ -118,7 +119,7 @@ class Policy {
         // native active hover always wins, and Homing never interrupts tricks.
         return (a == Action::AirBoost && s.nativeBoostAir) ||
                (a == Action::Stomp && s.nativeStompAir) ||
-               (a == Action::Homing && s.nativeHomingAir && !s.nativeTrick);
+               (a == Action::Homing && ((s.nativeHomingAir && !s.nativeTrick) || s.nativeTrickHoming));
     }
     static constexpr bool single(Mask m) noexcept {
         return m && (m & static_cast<Mask>(m - 1u)) == 0;

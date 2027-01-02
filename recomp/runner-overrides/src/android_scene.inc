@@ -78,6 +78,10 @@ SonicScene sonic_current_scene(uint32_t* scene_work = nullptr) {
     bool player = false;
     bool stage_intro = false;
     uint32_t boss_epilogue_work = 0;
+    // The same cutscene task also plays before a boss. Leaving a fight from
+    // the pause menu keeps the native "stage timer running" bit set, so on the
+    // next entry that conversation starts with the bit still on.
+    uint32_t boss_prologue_work = 0;
     bool extra_team_script = false;
     bool stage_pause = false;
     bool zone_pause = false;
@@ -156,14 +160,15 @@ SonicScene sonic_current_scene(uint32_t* scene_work = nullptr) {
         }
         const bool stage_object = (update & ~1u) == 0x0206c3d0u;
         const bool intro_controller = update == 0x0205ec5cu;
-        const bool victory_cutscene = boss_timer_stopped && update == 0x020486b9u;
+        const bool boss_cutscene = act == 2 && update == 0x020486b9u;
+        const bool victory_cutscene = boss_timer_stopped && boss_cutscene;
         const uint32_t destroy = read_task_word(task + 0x0c);
         stage_pause |= active && destroy == 0x02055878u;
         const auto* match = std::find_if(std::begin(scene_tasks), std::end(scene_tasks),
             [update](const auto& entry) {
                 return entry.first_update <= update && update <= entry.last_update;
             });
-        if (!stage_object && !intro_controller && !victory_cutscene &&
+        if (!stage_object && !intro_controller && !boss_cutscene &&
             match == std::end(scene_tasks)) continue;
         const uint32_t data = read_task_word(task + 0x10);
         if (data < 0x02000000u || data >= 0x02400000u || (data & 3u)) continue;
@@ -178,6 +183,8 @@ SonicScene sonic_current_scene(uint32_t* scene_work = nullptr) {
         } else if (victory_cutscene) {
             if (destroy == 0x02048731u &&
                 (active || bus_debug_read8(9, 0x022c457cu) != 8u)) boss_epilogue_work = data;
+        } else if (boss_cutscene) {
+            if (active && destroy == 0x02048731u) boss_prologue_work = data;
         } else if (destroy == match->destroy) {
             if (match->scene == SonicScene::BossTransition) {
                 if (scene_work) *scene_work = data;
@@ -248,6 +255,14 @@ SonicScene sonic_current_scene(uint32_t* scene_work = nullptr) {
                 }
             }
         }
+    }
+    // No player and no stage intro yet: a live cutscene task is the
+    // conversation itself, whatever the stale timer bit says. Without this it
+    // was "Other", and the presenter kept the DS screen that only shows the
+    // rotating logo until the fight began.
+    if (!stage_intro && !player && boss_prologue_work) {
+        if (scene_work) *scene_work = boss_prologue_work;
+        return bus_debug_read8(9, 0x022c457cu) == 8u ? SonicScene::ExtraFinale : SonicScene::BossVictory;
     }
     if (!stage_intro && !player) return SonicScene::Other;
     // Regular zones use acts 0 and 1 for the "On Your Mark" intro.

@@ -10,7 +10,9 @@ struct Ticket {
     explicit operator bool() const {return task&&work;}
 };
 inline bool mem(uint32_t v,uint32_t cap=0x023fffe0u){return v>=0x02000000u&&v<=cap&&!(v&3u);}
-inline bool normalStage(uint32_t stage){return (stage&255u)<7u&&(stage>>8)<2u;}
+// Acts 1, 2 and the zone boss share the same native pause menu and stage
+// init. The Extra Zone (8) keeps its own flow and is not offered.
+inline bool normalStage(uint32_t stage){return (stage&255u)<7u&&(stage>>8)<3u;}
 inline bool findPause(Ticket& t,bool special){
     t={}; uint32_t tasks[256][7];
     if(!bus_debug_copy(9,0x022b49a8u,reinterpret_cast<uint8_t*>(tasks),sizeof(tasks)))return false;

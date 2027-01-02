@@ -1,0 +1,24 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Sonic Rush Encore",
+  "repo": "QuessadaHouse/Sonic-Rush-Encore",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your dump of Sonic Rush (USA), revision 0, for Nintendo DS (.nds).",
+      "help": "Only the original 64 MB USA ROM works. Japanese voices are optional and imported later, from the game.",
+      "formats": [{ "type": "file", "extensions": ["nds"] }],
+      "check": { "ids": ["ASCE"] },
+      "dumps": [{ "name": "USA", "size": 67108864, "crc32": "3d630830" }]
+    }
+  ],
+  "prepare": {
+    "program": ["SonicRushEncore.exe"],
+    "args": ["{input:game}", "--setup-only", "--quiet"],
+    "label": "Menus and text from your copy",
+    "done": ["{install}/game.nds"]
+  },
+  "start": { "program": ["SonicRushEncore.exe"] },
+  "saves": ["{install}/rush.sav", "{install}/*.cfg"]
+}

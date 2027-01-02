@@ -97,6 +97,9 @@ class Modern {
 public:
     bool init(HWND hwnd,const char* api,bool vsync,bool triple) {
         // The hidden DS compute context can outlive a presenter switch.
+        // The game captures the mouse itself for the Special Stage stylus. SDL's
+        // own capture on the same window ends every press before it can drag.
+        SDL_SetHint(SDL_HINT_MOUSE_AUTO_CAPTURE,"0");
         video=SDL_InitSubSystem(SDL_INIT_VIDEO);
         if(!video) return false;
         auto props=SDL_CreateProperties();

@@ -25,6 +25,8 @@ internal sealed class UpdateCheck {
     }
 
     internal static bool Enabled(string home) {
+        // RecompLauncher installs every release itself and asks games not to check.
+        if(Environment.GetEnvironmentVariable("RECOMPLAUNCHER")=="1") return false;
         try { return !String.Equals(File.ReadAllText(Path.Combine(home,Preference)).Trim(), "off", StringComparison.OrdinalIgnoreCase); }
         catch (FileNotFoundException) { return true; }
         catch (Exception) { return false; }

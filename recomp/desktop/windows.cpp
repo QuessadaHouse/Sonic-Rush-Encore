@@ -208,9 +208,34 @@ void cancelSpecialContact() {
     specialPointer=0;
     specialMouse.cancel();
 }
+// Window messages normally carry the stylus. If a press never arrives as one
+// (an overlay, a driver or a toolkit took it), read the button itself. Two
+// frames of delay leave the message path, when it works, the only owner.
+void pollSpecialButton(HWND h,bool live) {
+    static bool armed=false,owned=false,told=false; static int missed=0;
+    const bool down=(GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON)?VK_RBUTTON:VK_LBUTTON)&0x8000)!=0;
+    POINT pt{};
+    const bool inside=GetForegroundWindow()==h && GetCursorPos(&pt) && WindowFromPoint(pt)==h && ScreenToClient(h,&pt);
+    if(!live || !down || specialPointer) {
+        if(owned && specialMouse.holding() && !specialPointer) {
+            if(inside) specialMouse.onMove(pt.x,pt.y);
+            specialMouse.onUp(pt.x,pt.y);
+        }
+        owned=false; missed=0; armed=live && !down;
+        return;
+    }
+    if(owned) { if(GetCursorPos(&pt) && ScreenToClient(h,&pt)) specialMouse.onMove(pt.x,pt.y); return; }
+    if(specialMouse.holding()) { missed=0; return; }
+    if(!inside) { armed=false; return; }
+    if(armed && ++missed>=2 && specialMouse.onDown(pt.x,pt.y)) {
+        owned=true;
+        if(!told) { told=true; fprintf(stderr,"[special-mouse] press read directly, no window message arrived\n"); }
+    }
+}
 std::vector<uint16_t> replay;
 int clientWidth=1280, clientHeight=800;
 unsigned replayTick=0;
+static bool restartableScene(SonicScene s) { return s==SonicScene::Gameplay || s==SonicScene::BossBattle; }
 struct Probe { unsigned tick,x,y; };
 std::vector<Probe> probes;
 bool entered=false, finished=false;
@@ -324,6 +349,9 @@ LRESULT CALLBACK messages(HWND h, UINT msg, WPARAM key, LPARAM data) {
         } else if(specialMouse.onUp(x,y) && GetCapture()==h) ReleaseCapture();
         return 0;
     }
+    // Taking a capture this window already holds reports the window to itself.
+    // That is not a loss: the press that asked for it must stay alive.
+    if(msg==WM_CAPTURECHANGED && reinterpret_cast<HWND>(data)==h) return 0;
     if(msg==WM_CAPTURECHANGED || msg==WM_KILLFOCUS || msg==WM_CANCELMODE ||
        (msg==WM_ACTIVATEAPP && !key)) {
         if(msg!=WM_CAPTURECHANGED || retryMouse.holding())retryMouse.cancel();
@@ -932,7 +960,7 @@ int android_frontend() {
             const bool special=restartHintKind==2;
             const bool eligible=encore_restart::findPause(ticket,special)&&
                 (special?(restartSpecialEnabled&&retry.canPauseRestart(sonic_current_scene(),sonic_arm9_word)):
-                    restartActEnabled&&sonic_current_scene()==SonicScene::Gameplay&&!g_super_visual_qa.active()&&!g_super_transition_qa.active());
+                    restartActEnabled&&restartableScene(sonic_current_scene())&&!g_super_visual_qa.active()&&!g_super_transition_qa.active());
             if(eligible){
                 restartPrompt.open(restartHint.data(),restartHintW,restartHintH,
                     special?desktop::SpecialRetry::RestartSpecial:desktop::SpecialRetry::RestartAct);
@@ -964,7 +992,7 @@ int android_frontend() {
                                 audio.pause();fallback.reset();deadline=Clock::now();retry.onRestored();
                                 fprintf(stderr,"[restart-special] restored stage=%u, persistent storage unchanged\n",retry.id);
                             }else fprintf(stderr,"[restart-special] refused: %s\n",error.c_str());
-                        }else if(!special&&restartActEnabled&&sonic_current_scene()==SonicScene::Gameplay&&
+                        }else if(!special&&restartActEnabled&&restartableScene(sonic_current_scene())&&
                                  !g_super_visual_qa.active()&&!g_super_transition_qa.active()){
                             // Verify canonical idle persistence before arming a
                             // native restart. No state is retained or restored.
@@ -1163,10 +1191,12 @@ int android_frontend() {
         if(interactiveMouse) {
             if(!specialNow) {
                 specialPad.reset();
+                pollSpecialButton(window,false);
                 cancelSpecialContact();
                 if(GetCapture()==window) ReleaseCapture();
             } else {
                 specialMouse.resizeClient(w,h);
+                pollSpecialButton(window,true);
                 keys=specialMouse.poll(keys);
             }
         }
@@ -1327,11 +1357,14 @@ int android_frontend() {
         // Genuine Blaze hover-release and Sonic actual trick route; keep Blaze trick private.
         effectiveQoL.extendedAirBoost=effectiveQoL.extendedAirBoost||options.qol.active.airBoost;
         effectiveQoL.verifiedSonicTrickAirBoost=options.qol.active.airBoost;
+        // All three moves also answer after springs, ramps and in free fall.
+        effectiveQoL.afterLaunch=!getenv("RUSH_QOL_BEFORE_LAUNCH_FIX")&&(configuredStomp||options.qol.active.airBoost||options.qol.active.homing==1u);
         static bool qolConfigured=false;
         static encore_qol_native::Preferences configured{};
         if(!qolConfigured||configured.stomp!=effectiveQoL.stomp||configured.airBoost!=effectiveQoL.airBoost||
            configured.homing!=effectiveQoL.homing||configured.extendedAirBoost!=effectiveQoL.extendedAirBoost||
            configured.extendedTrickAirBoost!=effectiveQoL.extendedTrickAirBoost||
+           configured.afterLaunch!=effectiveQoL.afterLaunch||
            configured.verifiedSonicTrickAirBoost!=effectiveQoL.verifiedSonicTrickAirBoost||
            configured.extendedStompHover!=effectiveQoL.extendedStompHover||
            configured.extendedStompTrick!=effectiveQoL.extendedStompTrick||
@@ -1809,7 +1842,7 @@ int android_frontend() {
             const bool special=scene==SonicScene::SpecialStagePlay;
             const bool eligible=encore_restart::findPause(ticket,special)&&
                 (special?(restartSpecialEnabled&&retry.canPauseRestart(scene,sonic_arm9_word)):
-                    restartActEnabled&&scene==SonicScene::Gameplay&&!g_super_visual_qa.active()&&!g_super_transition_qa.active());
+                    restartActEnabled&&restartableScene(scene)&&!g_super_visual_qa.active()&&!g_super_transition_qa.active());
             if(eligible){
                 static constexpr const wchar_t* actLabel[]={L"RESTART ACT",L"RECOMMENCER",L"AKT NEU STARTEN",L"RICOMINCIA ATTO",L"REINICIAR ACTO",L"アクトやり直し",L"REINICIAR ATO"};
                 static constexpr const wchar_t* specialLabel[]={L"RESTART SPECIAL",L"RECOMMENCER DÉFI",L"SPEZIALSTAGE NEU",L"RIPROVA SPECIALE",L"REINICIAR ESPECIAL",L"スペシャルやり直し",L"REINICIAR ESPECIAL"};

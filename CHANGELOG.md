@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.2.1 - boss screen, Special Stage mouse and air moves hotfix
+
+- Fixed the second DS screen (black screen with the rotating logo) that could appear after leaving a boss fight and entering a boss again.
+- Fixed the same black/loading screen at the start of the Extra Zone / Last Act. The story scene was playing on the hidden screen.
+- Fixed mouse and touch input in Special Stages with Vulkan and Direct3D 12.
+- Stomp, Homing Rush and Air Boost now respond after springs, ramps and in free fall, where they were blocked before. After a spring, A with no target keeps the original trick.
+- Restart is now available in the seven zone boss fights when the optional Restart setting is on. It does not cost a life. The Extra Zone is not included.
+- Portable Windows ZIP with RecompLauncher support. Encore's own update notice stays off when it is started from RecompLauncher.
+- All features, settings and saves from v1.2.0 are kept.
+
+Measured on Ryzen 5 5600G / RTX 2060 SUPER, Hardware 1x, 1080p: 7.72 ms of active work per frame versus 7.66 ms in v1.2.0, both at 60 FPS in 12 runs each. This is a correction release, not a performance one.
+
 ## v1.2.0 - public preview
 
 - Optional 1x-4x internal 3D resolution, Low Spec mode and an in-game graphics detector. Low Spec may reduce displayed frames without intentionally slowing simulation or audio.
@@ -14,7 +26,7 @@
 ### Known issues / limitations
 
 - Mirage Road (Boss 3): Super Forms may be unavailable; this encounter relies on its special native damage mechanic. Complete it using the original mechanics.
-- Last Act / Extra Zone: the incorrect secondary-screen or status-panel view can still occur intermittently despite earlier camera fixes. If it occurs, try backing out and re-entering the encounter and report the route, character and screenshot. This is not a guaranteed workaround.
+- (Fixed in v1.2.1) Last Act / Extra Zone: the incorrect secondary-screen or status-panel view can still occur intermittently despite earlier camera fixes. If it occurs, try backing out and re-entering the encounter and report the route, character and screenshot. This is not a guaranteed workaround.
 - 3x and 4x rendering can cause slowdown on some systems. Use Detect Best Settings, 1x/2x, or Low Spec if needed. Intel HD, AMD and Steam Deck have not been validated on real hardware.
 - CD Audio supports eleven individually mapped cues; the original DS music plays elsewhere. The Mod Manager supports cosmetic palette skins only.
 - Maintainer manual QA: Super Sonic, Burning Blaze, QoL, retry/restart, mouse in Special Stages and apparent smooth performance were reported working; this is not universal hardware certification.

@@ -138,7 +138,7 @@ class SingleScreen {
     }
     // Draw the installed release on the root menu in native canvas pixels.
     static void menuVersion(uint32_t* out,int width,int height) {
-        static constexpr const char* version="V1.2.0";
+        static constexpr const char* version="V1.2.1";
         static constexpr unsigned glyphs[]={
             0b101101101101010u, // V
             0b010110010010111u, // 1

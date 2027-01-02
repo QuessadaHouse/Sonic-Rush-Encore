@@ -25,7 +25,7 @@ def main():
         raise SystemExit("Launcher does not match the reviewed artifact")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    setup = output / "SonicRushEncore-Setup-1.2.0.exe"
+    setup = output / "SonicRushEncore-Setup-1.2.1.exe"
     if setup.exists():
         raise SystemExit("Output already exists; preserve the previous candidate")
     subprocess.run([str(compiler), f"/DSourceRoot={ROOT}", f"/DLauncherPath={launcher}",

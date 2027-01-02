@@ -23,6 +23,7 @@ struct Preferences {
     bool extendedStompRebound=false; // private, exact witnessed native Homing contact only
     bool extendedStompActiveHover=false; // private deliberate active-R release experiment
     bool verifiedSonicStompRoute7=false,verifiedBlazeStompFall=false; // actual configured, narrow witnessed contexts
+    bool afterLaunch=false; // springs, ramps and free fall: every native in-air pose the player controls
     bool extendedHomingHover=false; // private QA; no public gate before actual target contact
     constexpr bool any()const{return stomp||airBoost||homing!=HomingMode::Original;}
 };
@@ -91,7 +92,9 @@ class Moves {
         // has status trick bit 2. Keep these, hover and attached excluded.
         const unsigned id=r16(a+0x328);
         return r32(a+0x68)==InAir&&r32(InAir)==0xe92d4070u&&
-               ((id>=0x13u&&id<=0x18u)||id==0x30u)&&
+               // 0x18 rises off a ramp or dash and 0x19 is its own fall: same
+               // callback, same native R/A/B handling as 0x13..0x17.
+               ((id>=0x13u&&id<=0x19u)||id==0x30u)&&
                (r32(a+0x58)&0x11u)==0x10u&&
                !(r32(a+0x32c)&(0x2u|0x40u|0x400u|0x100000u|0x200000u|0x1000000u))&&
                !(r32(a+0x330)&0x1000u)&&
@@ -122,6 +125,20 @@ class Moves {
                !(r32(a+0x32c)&(0x40u|0x400u|0x100000u|0x200000u|0x1000000u)) &&
                !(r32(a+0x330)&0x1000u)&&!r32(a+0x3e8)&&!(r16(a+0x62)&15u)&&!r8(a+0x325);
     }
+    // A plain spring leaves the native trick flag (2) set for the whole flight
+    // and walks the poses 0x13 (rise) -> 0x14 -> 0x15 -> 0x19 (fall). The
+    // player already steers and tricks there. Busy trick animation (4),
+    // finisher (8), boost (0x80), buffered input and the scripted locks
+    // rejected by nativeAirCore stay native.
+    static bool launchedAir(uint32_t a){
+        const auto id=r16(a+0x328);
+        return nativeAirCore(a)&&(r32(a+0x32c)&0x8eu)==2u&&!r32(a+8)&&
+               ((id>=0x13u&&id<=0x19u)||id==0x30u||(id>=0x38u&&id<=0x3au));
+    }
+    // Pose 2: falling after an enemy bounce or off a ledge, no flag owned.
+    static bool looseFall(uint32_t a){
+        return nativeAirCore(a)&&!(r32(a+0x32c)&0x8eu)&&!r32(a+8)&&r16(a+0x328)==2u;
+    }
     bool reboundReady(uint32_t a)const {
         return prefs.extendedStompRebound&&rebound.witnessed&&rebound.actor==a&&
             rebound.stage==stage&&rebound.epoch==epoch&&r8(a+0x324)==0&&
@@ -146,7 +163,7 @@ class Moves {
             storyStage(stage)&&r32(ModeGlobal)==0&&liveActor(a);
     }
     bool extendedStompContext(uint32_t a)const{
-        if(!prefs.stomp||(!prefs.extendedStompHover&&!prefs.extendedStompTrick&&!prefs.extendedStompFall&&!prefs.extendedStompActiveTrick&&!prefs.extendedStompRebound&&!prefs.verifiedSonicStompRoute7&&!prefs.verifiedBlazeStompFall)||
+        if(!prefs.stomp||(!prefs.extendedStompHover&&!prefs.extendedStompTrick&&!prefs.extendedStompFall&&!prefs.extendedStompActiveTrick&&!prefs.extendedStompRebound&&!prefs.verifiedSonicStompRoute7&&!prefs.verifiedBlazeStompFall&&!prefs.afterLaunch)||
            !nativeAirCore(a)||r32(a+0x340)!=NativeJump||r32(NativeJump)!=0xe92d4010u||
            r32(0x0234ac60u)!=0xe3a01030u||r32(0x0234adb8u)!=0xebf48d3du||
            r32(0x0206e2b4u)!=0xe5801020u||r32(a+8))return false;
@@ -161,7 +178,8 @@ class Moves {
             if(st&4u)return prefs.extendedStompActiveTrick&&id>=0x38u&&id<=0x3au;
             // Actual configured gates only the witnessed Sonic descending
             // native spring (20) and standard B trick (57), not broad IDs.
-            return (prefs.verifiedSonicStompRoute7&&r8(a+0x324)==0&&(id==20u||id==57u))||
+            return (prefs.afterLaunch&&launchedAir(a))||
+                (prefs.verifiedSonicStompRoute7&&r8(a+0x324)==0&&(id==20u||id==57u))||
                 (prefs.extendedStompTrick&&((id>=0x13u&&id<=0x18u)||id==0x30u||(id>=0x38u&&id<=0x3au)));
         }
         if(st&4u)return false;
@@ -174,6 +192,7 @@ class Moves {
         // use stock jump re-entry to initialize real spin attack. Do not
         // interrupt a native AirDash (0x18) or any alternate launcher state.
         if(((prefs.verifiedBlazeStompFall&&r8(a+0x324)==1&&id==2u)||
+            (prefs.afterLaunch&&(id==2u||(id>=0x13u&&id<=0x17u)||id==0x19u))||
             (prefs.extendedStompFall&&(id==2u||(id>=0x13u&&id<=0x17u))))&&
            r32(a+0x2e4)==a&&r32(a+0x2ec)==0u&&r32(a+0x2f0)==0u)return true;
         // Real native hover release explicitly disarms rect; stock jump must
@@ -219,6 +238,8 @@ class Moves {
         return now>=spinArm.clock&&now-spinArm.clock<=1u;
     }
     bool extendedHomingContext(uint32_t a)const{
+        // Same InAir callback whose native R starts this very action.
+        if(prefs.afterLaunch&&prefs.homing==HomingMode::Rush&&(launchedAir(a)||looseFall(a)))return true;
         // Native Blaze hover is a distinct callback. A same-lifetime
         // witness must reach its original cleanup action2, not arbitrary
         // recoil/damage action2, and never interrupt active hover or tricks.
@@ -231,6 +252,7 @@ class Moves {
     }
     bool extendedBoostContext(uint32_t a)const{
         if((!prefs.extendedAirBoost&&!prefs.extendedTrickAirBoost&&!prefs.verifiedSonicTrickAirBoost)||!nativeAirCore(a))return false;
+        if(prefs.afterLaunch&&((launchedAir(a)&&r32(0x0234a6d8u)==0xe2110002u)||looseFall(a)))return true;
         const uint32_t st=r32(a+0x32c);const auto id=r16(a+0x328);
         // Positive original trick path: 0234A6D4 branches on bit 2;
         // 0234A700-0234A7F8 keeps R and buffered A/B entirely native.
@@ -339,7 +361,8 @@ class Moves {
         // repeated indefinitely during one airborne interval. Native R
         // already rejects action 0x18; preserve that restriction for A/B.
         if(choice)return choice;
-        return (ordinary&&!emptyDashUsed&&r16(actor+0x328)!=0x18u)?AirDashToken:0;
+        // In trick-capable air A without a target stays the native trick.
+        return ((ordinary||(prefs.afterLaunch&&looseFall(actor)))&&!emptyDashUsed&&r16(actor+0x328)!=0x18u)?AirDashToken:0;
     }
     bool nowEligible(uint32_t actor,Action action)const{
         const uint32_t now=r32(ClockGlobal);
@@ -403,6 +426,7 @@ public:
         Preferences p;p.stomp=on("RUSH_QOL_QA_STOMP");p.airBoost=on("RUSH_QOL_QA_AIRBOOST");
         p.extendedAirBoost=on("RUSH_QOL_QA_AIRBOOST_EXTENDED");
         p.extendedTrickAirBoost=on("RUSH_QOL_QA_AIRBOOST_TRICK");
+        p.afterLaunch=on("RUSH_QOL_QA_AFTER_LAUNCH");
         p.extendedStompActiveHover=p.stomp&&on("RUSH_QOL_QA_STOMP_ACTIVE_HOVER");
         p.extendedStompHover=p.stomp&&(on("RUSH_QOL_QA_STOMP_POSTHOVER")||p.extendedStompActiveHover);
         p.extendedStompTrick=p.stomp&&on("RUSH_QOL_QA_STOMP_TRICK");
@@ -492,6 +516,7 @@ public:
             // callbacks through route7 until visual/native transition proven.
             s.nativeSuperStomp=superActive&&prefs.extendedStompSuper&&superStompPermit&&stompReady(actor);
             s.nativeHomingAir=extendedHomingContext(actor);
+            s.nativeTrickHoming=s.nativeHomingAir&&s.nativeTrick&&prefs.afterLaunch&&launchedAir(actor);
             s.nativeBusy=!s.ordinaryAir&&!s.nativeBoostAir&&!s.nativeStompAir&&!s.nativeHomingAir&&!ground(actor);
             s.nativeClaims=encore_enhanced_moves::faceClaims(keys,s.nativeBoostAir);
             if(spinArm.actor||(st&0x80u))s.nativeClaims=encore_enhanced_moves::All;
